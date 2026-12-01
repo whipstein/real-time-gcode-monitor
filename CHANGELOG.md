@@ -1,5 +1,19 @@
 # Changelog
 
+## v2.0.0 (2026-12-01)
+- New name: Real-time G-code Monitor, an independent continuation of NickChung's Real G-code Playback. The tab (Playback), the capture step in process presets and the plugin files keep their names, so saved printers, learned timing and settings carry over
+- Several printers: pick the printer beside Live; settings, learned timing and the Cam view are kept for each, and two printers can print at once (each send is tied to the printer it went to)
+- Video cameras (X1, H2, P2 and X2D series) shown alongside the A1 / P1 picture cameras; camera data no longer goes through OrcaSlicer's page messages (fixes memory growing to many GB over a long print)
+- Background learning (Options, on by default): every print on every saved printer is recorded while OrcaSlicer runs, and learned from the next time the tab is open
+- The Cam view is a normal view; the view buttons light only for the view shown
+- One permission for OrcaSlicer's temp folder instead of a prompt per file
+- The plate that was sent is the one shown in multi-plate projects; G-code OrcaSlicer writes to its temp folder (opened G-code files, projects without the capture step) is saved before the folder goes
+- A send no saved slice fits is tied to nothing rather than to another printer's print; the last slice sent to each printer is always kept
+- End of a print: the replay waits at the last printed line until the printer says it has finished
+- X2D: timing fixed (the last part of each print was squeezed into seconds), its start is learned, chamber temperature, fan names by heating or cooling mode, left and right nozzle temperatures, nozzle switches shown and timed as switches rather than filament changes
+- The error overlay is raised only for fatal and serious HMS messages
+- The problem report shows the printer's own layer, total, percent and time left, background learning, and the camera stream
+
 ## v1.6.0 (2026-10-11)
 - Export videos (MP4, WebM, GIF) of the whole print, the current layer, a range of layers, the time between two events or any time span, at a chosen speed, size and frame rate
 - Export pictures (PNG, JPEG, WebP) of the 3D view or of the whole window with its panels

@@ -5,19 +5,23 @@
   const $ = (id) => document.getElementById(id);
   const host = (window.orca && typeof window.orca.postMessage === 'function') ? window.orca : null;
   const send = (msg) => { if (host) host.postMessage(msg); };
+  /* the local build (build.py --local) keeps its own browser-side preferences and says so in the about line */
+  const VARIANT = window.PLAYBACK_VARIANT || '';
+  const PREF_KEY = 'orca-playback' + (VARIANT ? '-' + VARIANT : '') + '-prefs';
 
   /* ------------------------------------------------------------------ preferences */
   const DEFAULT_PREFS = { speed: 10, color: 'feature', travel: false, layerOnly: false, follow: false,
-                          motion: 'auto', lines: 'fat', timing: 'aligned', head: true, gantry: true, shade: 'tube', flags: {}, pauseOnLeave: true };
+                          motion: 'auto', lines: 'fat', timing: 'aligned', head: true, gantry: true, shade: 'tube', flags: {}, pauseOnLeave: true, pip: {}, fixed: false, printerCard: true, shadow: false, swapMouse: false, drag: {}, reverseWheel: false, aa: 'browser', soften: false, softenMode: 'off', dbgDir: '', learn: true, learnBackground: true, timeModel: {}, pastLook: 'ghost', timeShow: 'elapsed', view: {}, viewDefault: 'iso', camView: {} };
   let prefs = Object.assign({}, DEFAULT_PREFS);
-  try { Object.assign(prefs, JSON.parse(localStorage.getItem('orca-playback-prefs') || '{}')); } catch (e) { /* storage may be off */ }
+  try { Object.assign(prefs, JSON.parse(localStorage.getItem(PREF_KEY) || '{}')); } catch (e) { /* storage may be off */ }
   let prefTimer = 0;
-  function savePrefs() {
+  function savePrefs(now) {                                       // `now`: no waiting (what was learned must not be lost with a tab that is closing)
     clearTimeout(prefTimer);
-    prefTimer = setTimeout(() => {
-      try { localStorage.setItem('orca-playback-prefs', JSON.stringify(prefs)); } catch (e) { /* ignore */ }
+    const go = () => {
+      try { localStorage.setItem(PREF_KEY, JSON.stringify(prefs)); } catch (e) { /* ignore */ }
       send({ cmd: 'save_prefs', prefs });
-    }, 300);
+    };
+    if (now) go(); else prefTimer = setTimeout(go, 300);
   }
 
   /* ------------------------------------------------------------------ small UI helpers */
@@ -32,10 +36,16 @@
     s = Math.round(s); const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
     return (h ? h + 'h ' : '') + (h || m ? m + 'm ' : '') + sec + 's';
   }
+  /* Messages vanish after a few seconds; the problem report keeps what was said. */
+  const msgLog = [];
+  function logMsg(text, kind) { msgLog.push({ at: Date.now(), kind: kind || 'info', text: String(text) }); if (msgLog.length > 80) msgLog.shift(); }
+  window.addEventListener('error', (e) => logMsg((e.message || 'error') + (e.filename ? ' (' + String(e.filename).split('/').pop() + ':' + e.lineno + ')' : ''), 'script error'));
+  window.addEventListener('unhandledrejection', (e) => logMsg(String((e.reason && e.reason.message) || e.reason), 'script error'));
   let toastTimer = 0;
   function toast(text, isErr) {
+    logMsg(text, isErr ? 'error' : 'info');
     const t = $('toast'); t.textContent = text; t.className = 'overlay show' + (isErr ? ' err' : '');
-    clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.className = 'overlay'; }, isErr ? 6000 : 2800);
+    clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.className = 'overlay'; }, isErr ? 25000 : 2800);
   }
   function busy(text, frac) {
     const b = $('busy');
@@ -65,11 +75,21 @@
   const canvas = $('gl');
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: false });
   renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
+  renderer.localClippingEnabled = true;          // the model shadow is cut off below the nozzle
   const scene = new THREE.Scene();
-  const camera = new THREE.PerspectiveCamera(35, 1, 0.5, 5000);
+  const BASE_FOV = 35;
+  const camera = new THREE.PerspectiveCamera(BASE_FOV, 1, 0.5, 5000);
   camera.up.set(0, 0, 1);
-  /* Camera like OrcaSlicer's: a turntable with Z up. Left drag rotates, right drag (or Shift/Ctrl +
-     left) pans, middle drag and the wheel zoom.
+  let viewCur = null;              // the view button whose view is on screen (see viewMark)
+  const camV = { on: false, slides: null, pos: null, target: null };      // the view from the printer's camera is on (see camViewEnter); where it was put
+
+  function setAspect(w, h) {                                  // the picture's shape changed: the camera's view shows its whole picture in it
+    camera.aspect = w / h;
+    camera.fov = camV.on ? C.camViewFov(C.camViewCfg(camRaw()), w / h) : BASE_FOV;
+    camera.updateProjectionMatrix();
+  }
+  /* Camera like OrcaSlicer's: a turntable with Z up. The buttons do what OrcaSlicer's Preferences -> Control says (set in
+     Options; by default left rotates, middle and right pan, and the rotate button pans with Shift/Ctrl/Cmd); the wheel zooms.
      - Rotation turns about the middle of the screen, at the depth of the first line straight ahead
        (or the current view centre when there is none), so the picture doesn't jump.
      - The wheel zooms toward the point under the cursor, so what you point at stays put.
@@ -180,8 +200,7 @@
         }
       }
       end();
-      const panBtn = e.button === 2 || (e.button === 0 && (e.shiftKey || e.ctrlKey || e.metaKey));
-      mode = panBtn ? 'pan' : e.button === 1 ? 'dolly' : e.button === 0 ? 'rotate' : null;
+      mode = C.navMode(e.button, e.shiftKey || e.ctrlKey || e.metaKey, C.dragMap(prefs.drag, prefs.swapMouse));     // each button as OrcaSlicer's Preferences -> Control has it
       if (!mode) return;
       pointerId = e.pointerId; lastX = e.clientX; lastY = e.clientY;
       try { canvas.setPointerCapture(e.pointerId); } catch (err) { /* not capturable */ }
@@ -198,7 +217,7 @@
         const { point, rr } = pickAt(e.clientX, e.clientY);
         const p = point || onTargetPlane(rr);
         pivot.copy(p); panPerPx.v = depthPerPx(p);
-        canvas.style.cursor = mode === 'pan' ? 'move' : 'ns-resize';
+        canvas.style.cursor = 'move';
       }
       e.preventDefault();
     });
@@ -210,6 +229,7 @@
           const d = Math.hypot(a.x - b.x, a.y - b.y), mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
           pan(mx - pinch.mx, my - pinch.my);
           if (d > 1 && pinch.d > 1) zoomAbout(pinch.p, pinch.d / d);
+          if (api.moved && (mx !== pinch.mx || my !== pinch.my || d !== pinch.d)) api.moved();
           pinch.d = d; pinch.mx = mx; pinch.my = my; panPerPx.v = depthPerPx(pinch.p);
           return;
         }
@@ -219,8 +239,8 @@
       const dx = e.clientX - lastX, dy = e.clientY - lastY; lastX = e.clientX; lastY = e.clientY;
       if (mode === 'rotate') rotate(dx, dy);
       else if (mode === 'pan') pan(dx, dy);
-      else if (mode === 'dolly') zoomAbout(pivot, Math.exp(dy * 0.006));
       zoomPick = null;
+      if (api.moved && (dx || dy)) api.moved();                // the user moved the view: it is no longer the view a button set
     });
     const up = (e) => {
       if (e.pointerType === 'touch') { touches.delete(e.pointerId); if (touches.size < 2) pinch = null; }
@@ -232,11 +252,10 @@
     window.addEventListener('blur', () => { end(); touches.clear(); pinch = null; });
     canvas.addEventListener('contextmenu', (e) => e.preventDefault());
     canvas.addEventListener('wheel', (e) => {
-      if (!api.enabled) return;
+      if (!api.enabled) { e.preventDefault(); return; }
       e.preventDefault();
-      const unit = e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 400 : 1;
-      const dy = Math.max(-400, Math.min(400, e.deltaY * unit));
-      zoomAbout(zoomPoint(e.clientX, e.clientY), Math.exp(dy * 0.0012));
+      zoomAbout(zoomPoint(e.clientX, e.clientY), C.wheelZoomFactor(e.deltaY, e.deltaMode, !!prefs.reverseWheel));
+      if (api.moved && e.deltaY) api.moved();
     }, { passive: false });
     canvas.addEventListener('pointerleave', () => { zoomPick = null; });
 
@@ -250,6 +269,7 @@
       return c;
     };
     api.sync = () => { fromCamera(); zoomPick = null; changed = true; };
+    api.panPx = (dx, dy, p) => { const before = target.clone(); panPerPx.v = depthPerPx(p); pan(dx, dy); zoomPick = null; return target.clone().sub(before); };      // the scene moves by dx, dy pixels on screen; -> how far the camera moved
     api.isDragging = () => mode != null;
     api._pivot = () => pivot.clone();
     return api;
@@ -326,26 +346,35 @@
     pos: null, col: null,       // Float32Array 6 per segment
     main: null,                 // object rendering every segment, progressively revealed
     layerObj: null, layerObjLayer: -1,
+    shell: null,                // the shell's segments (shellSegments): outer and overhang walls, top and bottom surfaces
+    sup: null,                  // the support segments (supports, their interface and transition)
+    past: null, pastDirty: true, pastShown: 0,
+    pastSup: null, pastSupShown: 0,   // the supports already printed, under the layer shown (Layer only with the shadow)
+    ahead: null, aheadShown: 0, // the supports still to be printed, as a ghost (with the shadow)
     partial: null,              // the segment being printed right now
     travel: null,
+    shadow: null,               // faint ghost of the model itself (its real mesh): only what is above the nozzle is drawn
+    shadowMat: null, shadowPlane: null, shadowTotal: 0, shadowClip: 0, shadowShown: false,
+    modelState: null,           // the model for the shadow: null (not asked), 'asking', 'ok' or 'failed'
+    modelKey: '', modelCorners: null, modelTool: 0,
   };
-  let lineMat = null, lineMatPartial = null, thinMat = null;
+  let lineMat = null, lineMatPartial = null, lineMatGhost = null, thinMat = null, thinMatGhost = null;
   function lineWidth() { return Math.max(0.2, (job && job.machine.nozzle) ? job.machine.nozzle * 1.05 : 0.42); }
 
-  function makeLines(pos, col, count, bead) {
+  function makeLines(pos, col, count, bead, ghost) {            // ghost: see-through, as the model's shadow is
     if (prefs.lines === 'thin') {
       const g = new THREE.BufferGeometry();
       g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
       g.setAttribute('color', new THREE.BufferAttribute(col, 3));
       g.setDrawRange(0, count * 2);
-      const o = new THREE.LineSegments(g, thinMat); o.frustumCulled = false;
+      const o = new THREE.LineSegments(g, ghost ? thinMatGhost : thinMat); o.frustumCulled = false;
       o.userData.thin = true; return o;
     }
     const g = new THREE.LineSegmentsGeometry();
     g.setPositions(pos); g.setColors(col);
     g.setAttribute('instanceBead', new THREE.InstancedBufferAttribute(bead, 2));
     g.instanceCount = count;
-    const o = new THREE.LineSegments2(g, lineMat); o.frustumCulled = false;
+    const o = new THREE.LineSegments2(g, ghost ? lineMatGhost : lineMat); o.frustumCulled = false;
     return o;
   }
   function setCount(o, count) {
@@ -359,10 +388,15 @@
      (WORLD_UNITS mode). That is exactly a cylinder: turn the distance into a surface normal and
      light it, so extrusions read as round beads instead of flat ribbons. */
   const shadeUniform = { value: 1 };
+  const softenUniform = { value: 0 };                  // 0 off; 1 lines narrower than a few pixels get flat, steady shading; 2 the same by how thick they look from here
+  const pixelScaleUniform = { value: 0 };              // the world size of one screen pixel at a distance of 1
   /* Each segment carries its own cross-section (instanceBead = width, height in mm): the bead is an
      ellipse-ish tube, wide across and as tall as the line really is. The quad is sized by the
      ellipse's extent across the view, and the fragment test and the lighting normal use the same
-     ellipse, so scarf ramps and Z-contoured lines show their real thickness from the side. */
+     ellipse, so scarf ramps and Z-contoured lines show their real thickness from the side.
+     Every end is a full round cap and the fragment shader finds, exactly, where the view ray meets the capsule that gives, so where a line
+     runs on into the next move the two surfaces meet as they would in the print: a curve of short moves is one smooth tube, a sharp
+     corner a round one, a tiny loop a smooth blob. */
   const BEAD_VS_PARS = `
     attribute vec2 instanceBead;
     varying vec2 vBead;
@@ -373,17 +407,18 @@
       return max( sqrt( a * a + b * b ), 1e-4 );
     }`;
   const BEAD_FS_PARS = `
+    uniform mat4 projMat;
+    uniform float softenAmt;
+    uniform float pixelScale;
     varying vec2 vBead;
-    varying vec3 vUp;
-    varying vec3 vSide;
-    float beadRadius( vec3 dir ) {
-      float a = 0.5 * vBead.x * dot( dir, vSide ), b = 0.5 * vBead.y * dot( dir, vUp );
-      return max( sqrt( a * a + b * b ), 1e-4 );
-    }`;
+    varying vec3 vUp;`;
   function shadedLineMaterial() {
     const m = new THREE.LineMaterial({ vertexColors: true, worldUnits: true, linewidth: 0.42 });
     m.onBeforeCompile = (shader) => {
       shader.uniforms.shadeMode = shadeUniform;
+      shader.uniforms.softenAmt = softenUniform;
+      shader.uniforms.pixelScale = pixelScaleUniform;
+      shader.uniforms.projMat = { value: camera.projectionMatrix };       // the camera's own matrix, so a change of its near plane carries over
       const vs = shader.vertexShader;
       shader.vertexShader = vs
         .replace('attribute vec3 instanceEnd;', 'attribute vec3 instanceEnd;' + BEAD_VS_PARS)
@@ -399,44 +434,102 @@
         .replace('start.xyz += - worldDir * linewidth * 0.5;', 'start.xyz += - worldDir * beadCap;')
         .replace('end.xyz += worldDir * linewidth * 0.5;', 'end.xyz += worldDir * beadCap;')
         .replace('offset *= linewidth * 0.5;', 'offset *= beadR;');
-      if (shader.vertexShader.indexOf('offset *= beadR;') < 0 || shader.vertexShader.indexOf('float beadR') < 0)
+      if (shader.vertexShader.indexOf('offset *= beadR;') < 0 || shader.vertexShader.indexOf('float beadR') < 0 ||
+          shader.vertexShader.indexOf('worldDir * beadCap;') < 0)
         console.warn('Playback: line shader layout changed; per-line widths are off');
       shader.fragmentShader = shader.fragmentShader
         .replace('uniform float opacity;', 'uniform float opacity;\nuniform float shadeMode;' + BEAD_FS_PARS)
-        .replace('float norm = len / linewidth;', `vec3 beadDir = len > 1e-6 ? delta / len : vSide;
-				float beadRs = beadRadius( beadDir );
-				float norm = len / ( 2.0 * beadRs );`)
+        .replace('vec3 p1 = worldStart + lineDir * params.x;', `
+        // The bead is a swept oblate ellipsoid: the segment's line, thickened by an ellipsoid ra across and along, rb up. Stretching
+        // the up direction by ra/rb turns it into a plain capsule (cylinder + two spheres) of radius ra, and the view ray meets that
+        // exactly. The hit gives the pixel's own depth, its lighting normal and whether it is covered at all, so joins, corners and
+        // caps are the true union of the segments' surfaces and need no special cases.
+        vec3 beadHitN = vec3( 0.0, 0.0, 1.0 ), beadHitP = vec3( 0.0 ); float beadThick = 1e3;
+        {
+          // Everything is measured from this pixel's own spot on the quad (a point on the line's side of the bead), not from the camera:
+          // the camera is 100s of mm away and the bead under a mm across, so sums of the camera-based numbers cancel to nothing and a
+          // pixel in ten would miss its own line.
+          float ra = max( 0.5 * vBead.x, 1e-3 ), rb = max( 0.5 * vBead.y, 1e-3 ), sc = ra / rb;
+          vec3 U = normalize( vUp );
+          vec3 ro = worldPos.xyz;
+          vec3 rdv = normalize( ro );
+          vec3 pa = worldStart - ro, pb = worldEnd - ro;
+          pa += ( sc - 1.0 ) * dot( pa, U ) * U;
+          pb += ( sc - 1.0 ) * dot( pb, U ) * U;
+          vec3 rd = rdv + ( sc - 1.0 ) * dot( rdv, U ) * U;
+          rd /= length( rd );
+          vec3 ba = pb - pa, oa = - pa;
+          float baba = dot( ba, ba ), bard = dot( ba, rd ), baoa = dot( ba, oa ), rdoa = dot( rd, oa ), oaoa = dot( oa, oa );
+          float qa = baba - bard * bard, qb = baba * rdoa - baoa * bard, qc = baba * oaoa - baoa * baoa - ra * ra * baba;
+          float hh = qb * qb - qa * qc;
+          bool hit = false; float tHit = 0.0; vec3 nS = vec3( 0.0, 0.0, 1.0 );
+          if ( baba > 1e-12 && qa > 1e-12 && hh >= 0.0 ) {
+            float t0 = ( - qb - sqrt( hh ) ) / qa;
+            float yy = baoa + t0 * bard;
+            if ( yy > 0.0 && yy < baba ) { hit = true; tHit = t0; nS = ( oa + t0 * rd - ba * yy / baba ) / ra; }
+            else {
+              vec3 oc = yy <= 0.0 ? oa : - pb;
+              float b2 = dot( rd, oc ), c2 = dot( oc, oc ) - ra * ra, h2 = b2 * b2 - c2;
+              if ( h2 > 0.0 ) { hit = true; tHit = - b2 - sqrt( h2 ); nS = ( oc + tHit * rd ) / ra; }
+            }
+          } else if ( baba <= 1e-12 ) {                   // a point: a spheroid
+            vec3 oc = oa; float b2 = dot( rd, oc ), c2 = dot( oc, oc ) - ra * ra, h2 = b2 * b2 - c2;
+            if ( h2 > 0.0 ) { hit = true; tHit = - b2 - sqrt( h2 ); nS = ( oc + tHit * rd ) / ra; }
+          }
+          if ( ! hit ) discard;
+          {
+            // How thick the bead looks from here: its cross-section is an ellipse (ra across, rb up), and what shows is its width
+            // perpendicular to the view. A wall seen from the side shows the bead's height (0.2 mm: a pixel or so), a floor seen from
+            // above its width, and the line's width alone says nothing about the first.
+            vec3 ld = normalize( worldEnd - worldStart );
+            vec3 sd = cross( rdv, ld ); float sl = length( sd );
+            vec3 sideV = cross( U, ld ); sideV = length( sideV ) > 1e-4 ? normalize( sideV ) : vec3( 1.0, 0.0, 0.0 );
+            if ( sl > 1e-4 ) { sd /= sl; float ta = ra * dot( sd, sideV ), tb = rb * dot( sd, U ); beadThick = 2.0 * sqrt( ta * ta + tb * tb ); }
+            else beadThick = 2.0 * max( ra, rb );
+          }
+          vec3 hS = tHit * rd;
+          beadHitP = ro + hS + ( 1.0 / sc - 1.0 ) * dot( hS, U ) * U;
+          beadHitN = normalize( nS + ( sc - 1.0 ) * dot( nS, U ) * U );
+        }
+        vec3 p1 = worldStart + lineDir * params.x;`)
+        .replace('float norm = len / linewidth;', 'float norm = 0.0;')
         .replace('#include <color_fragment>', `#include <color_fragment>
         #ifdef WORLD_UNITS
           if ( shadeMode > 0.5 ) {
-            float r = beadRs;
-            float s = clamp( len / r, 0.0, 1.0 );
-            vec3 ld = normalize( lineDir );
-            vec3 toCam = -normalize( p2 );
-            vec3 c = toCam - dot( toCam, ld ) * ld;
-            c = length( c ) > 1e-5 ? normalize( c ) : toCam;
-            vec3 side = len > 1e-6 ? -delta / len : vec3( 0.0 );
-            vec3 N = normalize( side * s + c * sqrt( max( 0.0, 1.0 - s * s ) ) );
-            // round tube -> elliptical bead: normals scale by the inverse of the half-axes
-            float ns = dot( N, vSide ), nu = dot( N, vUp );
-            float ra = max( 0.5 * vBead.x, 1e-3 ), rb = max( 0.5 * vBead.y, 1e-3 ), rm = max( ra, rb );
-            N = normalize( ( N - ns * vSide - nu * vUp ) + vSide * ( ns * rm / ra ) + vUp * ( nu * rm / rb ) );
+            vec3 toCam = - normalize( beadHitP );
+            vec3 N = beadHitN;
+            // A line narrower than a few pixels is lit once per pixel, so the shine and the shading across it flicker and beat against
+            // the pixel grid (moire). Softening swaps its normal for the average over its width and drops the shine, by how thin it is:
+            // by its width (mode 1), or by how thick it looks from here, which also calms the layer lines of a wall (mode 2).
+            float soft = 0.0;
+            if ( softenAmt > 0.5 ) {
+              float pw = max( pixelScale * abs( beadHitP.z ), 1e-6 );
+              soft = 1.0 - smoothstep( 1.5, 4.0, ( softenAmt > 1.5 ? beadThick : vBead.x ) / pw );
+              N = normalize( mix( N, normalize( normalize( vUp ) + toCam ), soft ) );
+            }
             vec3 L = normalize( vec3( -0.35, 0.6, 0.72 ) );
             float diff = max( dot( N, L ), 0.0 );
-            float spec = pow( max( dot( N, normalize( L + toCam ) ), 0.0 ), 36.0 ) * 0.22;
+            float spec = pow( max( dot( N, normalize( L + toCam ) ), 0.0 ), 36.0 ) * 0.22 * ( 1.0 - soft );
             diffuseColor.rgb = diffuseColor.rgb * ( 0.34 + 0.76 * diff ) + spec;
           }
+          {
+            vec4 clipP = projMat * vec4( beadHitP, 1.0 );
+            gl_FragDepth = clamp( 0.5 * clipP.z / clipP.w + 0.5, 0.0, 1.0 );
+          }
         #endif`);
+      if (shader.fragmentShader.indexOf('gl_FragDepth') < 0) console.warn('Playback: line shader layout changed; line depth is off');
+      if (shader.fragmentShader.indexOf('beadHitN = vec3') < 0) console.warn('Playback: line shader layout changed; line ends are off');
     };
     return m;
   }
 
   function ensureMaterials() {
     if (!lineMat) {
-      lineMat = shadedLineMaterial(); lineMatPartial = shadedLineMaterial();
+      lineMat = shadedLineMaterial(); lineMatPartial = shadedLineMaterial(); lineMatGhost = shadedLineMaterial();
       thinMat = new THREE.LineBasicMaterial({ vertexColors: true });
+      for (const m of [lineMatGhost, thinMatGhost = new THREE.LineBasicMaterial({ vertexColors: true })]) { m.transparent = true; m.opacity = GHOST_LINE_ALPHA; m.depthWrite = false; }
     }
-    lineMat.linewidth = lineWidth(); lineMatPartial.linewidth = lineWidth();
+    lineMat.linewidth = lineWidth(); lineMatPartial.linewidth = lineWidth(); lineMatGhost.linewidth = lineWidth();
     resize();
   }
 
@@ -468,8 +561,10 @@
       }
     }
     extPrefix[n] = s; travelPrefix[n] = tr;
-    R.segMove = segMove; R.extPrefix = extPrefix; R.travelPrefix = travelPrefix; R.pos = pos; R.bead = bead;
+    R.segMove = segMove; R.extPrefix = extPrefix; R.travelPrefix = travelPrefix; R.pos = pos; R.bead = bead; R.built = job;
     R.col = new Float32Array(segs * 6);
+    R.shell = C.shellSegments(job, segMove);
+    R.sup = C.featureSegments(job, segMove, C.SUPPORT_FEATURES);
     computeColors();
     rebuildObjects();
     // travel lines
@@ -480,11 +575,82 @@
     bedGroup.add(R.travel);
   }
 
+  /* ------------------------------------------------------------------ model shadow */
+  /* A faint ghost of the model itself, like OrcaSlicer's own: the real mesh as OrcaSlicer holds it, smooth, in the colour of the
+     filament. It is not rebuilt from the toolpaths (that would show layers): the plugin finds the model among the parts OrcaSlicer
+     has open, the tab sending the size and place of the print so it can tell which one this print is, and sends its triangles.
+     Only what is still to be printed is drawn: a clipping plane follows the nozzle up, and the printed part below it shows in
+     colour; with "Layer only" all of it is drawn. */
+  const SHADOW_ALPHA = 0.22, GHOST_LINE_ALPHA = 0.16, SHADOW_CREASE = 40;       // creases sharper than this (degrees) stay sharp
+  let modelSeq = 0, modelIn = null;
+  function shadowRGB(rgb) {        // the filament's colour, nudged away from the background when it would vanish into it (black on dark, white on light)
+    const bg = scene.background, bgl = bg && typeof bg.r === 'number' ? bg.r * 0.299 + bg.g * 0.587 + bg.b * 0.114 : 0;
+    const l = rgb[0] * 0.299 + rgb[1] * 0.587 + rgb[2] * 0.114;
+    if (Math.abs(l - bgl) >= 0.25) return rgb;
+    const to = bgl < 0.5 ? [0.82, 0.85, 0.88] : [0.18, 0.2, 0.23];
+    return [rgb[0] * 0.45 + to[0] * 0.55, rgb[1] * 0.45 + to[1] * 0.55, rgb[2] * 0.45 + to[2] * 0.55];
+  }
+  function resetShadow() {         // a new print: whatever was known about the old one's model goes
+    disposeObj(R.shadow); if (R.shadowMat) R.shadowMat.dispose();
+    R.shadow = null; R.shadowMat = null; R.shadowPlane = null; R.shadowShown = false; R.shadowTotal = 0; R.shadowClip = 0;
+    R.modelState = null; R.modelKey = ''; R.modelCorners = null; R.modelTool = 0; R.modelAlts = 0; modelIn = null;
+  }
+  function modelFailed(why) {
+    R.modelState = 'failed';
+    toast('Model shadow: ' + why, true);
+  }
+  function ensureShadow() {        // ask OrcaSlicer for the model, once per print (switching the option off and on tries again after a failure)
+    if (away) return;              // not while the tab is out of view: it is asked for when the tab is back
+    if (R.shadow || R.modelState === 'asking' || R.modelState === 'failed' || !job || !R.segMove || R.built !== job) return;      // (R.built: the tables are this job's)
+    if (R.modelState === 'ok') { makeShadowObject(); return; }
+    if (!host) { modelFailed('the model comes from the OrcaSlicer plugin, which this page is not running in.'); return; }
+    const sh = C.frameSegments(job, R.segMove), b = C.shellBounds(job, R.segMove, sh, 0.2);        // measured by the walls: the surfaces lie inside them
+    if (!b) { modelFailed('this print has no outer walls to match a model to.'); return; }
+    let alts = [];               // other sizes the model may have: the shell without a piece printed apart from it (a prime tower, say)
+    try { alts = C.targetAlternatives(C.shellClusters(job, R.segMove, sh, 0.2), lineWidth(), 24, b.wall); } catch (e) { alts = []; }
+    R.modelState = 'asking'; R.modelKey = 'm' + (++modelSeq); R.modelTool = Math.max(0, b.tool);
+    R.modelAsk = { key: R.modelKey, cid: R.cid || '', bed: [job.bed.x1 - job.bed.x0, job.bed.y1 - job.bed.y0],
+                   target: { dims: b.dims, center: b.center, top: b.top, bottom: b.min[2], wall: b.wall > 0 ? b.wall : undefined, line: lineWidth() } };
+    R.modelAlts = alts.length;
+    send(Object.assign({ cmd: 'get_model', alts: alts }, R.modelAsk));
+  }
+  function onModelEnd(msg) {
+    const inc = modelIn; modelIn = null;
+    if (!inc || msg.key !== inc.key || inc.key !== R.modelKey) return;                  // a reply for a print that is gone
+    if (inc.got !== inc.parts.length) { modelFailed('the model did not arrive in full. Switch the option off and on to try again.'); return; }
+    try {
+      const bytes = new Uint8Array((inc.nv + inc.nt) * 12);
+      let off = 0;
+      for (const part of inc.parts) { const bin = atob(part); for (let i = 0; i < bin.length; i++) bytes[off + i] = bin.charCodeAt(i); off += bin.length; }
+      if (off !== bytes.length) throw new Error('wrong size');
+      const V = new Float32Array(bytes.buffer, 0, inc.nv * 3), T = new Uint32Array(bytes.buffer, inc.nv * 12, inc.nt * 3);
+      for (let i = 0; i < T.length; i++) if (T[i] >= inc.nv) throw new Error('bad triangle');
+      R.modelCorners = C.meshCorners(V, T, SHADOW_CREASE);
+    } catch (e) { modelFailed('the model could not be read (' + e.message + ').'); return; }
+    R.modelState = 'ok';
+    makeShadowObject(); updateScene(true);
+  }
+  function makeShadowObject() {    // from the model's mesh, which is kept, so a new theme only has to recolour it
+    if (!R.modelCorners || !job) return;
+    disposeObj(R.shadow); if (R.shadowMat) R.shadowMat.dispose();
+    const cols = String(job.config.filament_colour || job.config.extruder_colour || '').split(/[;,]/).map((s) => s.trim()).filter(Boolean);
+    const rgb = shadowRGB(hexRGB(cols[R.modelTool] || '#9aa3ab'));
+    R.shadowPlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 1e6);
+    R.shadowMat = new THREE.MeshLambertMaterial({ color: new THREE.Color(rgb[0], rgb[1], rgb[2]), transparent: true, opacity: SHADOW_ALPHA,
+                                                  side: THREE.FrontSide, depthWrite: false, clippingPlanes: [R.shadowPlane] });
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(R.modelCorners.positions, 3));
+    g.setAttribute('normal', new THREE.BufferAttribute(R.modelCorners.normals, 3, true));
+    R.shadow = new THREE.Mesh(g, R.shadowMat); R.shadow.frustumCulled = false;
+    bedGroup.add(R.shadow);
+    R.shadowTotal = R.modelCorners.count;
+  }
+
   function rebuildObjects() {
     ensureMaterials();
-    disposeObj(R.main); disposeObj(R.layerObj); disposeObj(R.partial);
+    disposeObj(R.main); disposeObj(R.layerObj); disposeObj(R.partial); disposeObj(R.past); disposeObj(R.pastSup); disposeObj(R.ahead);
     R.main = makeLines(R.pos, R.col, 0, R.bead); bedGroup.add(R.main);
-    R.layerObj = null; R.layerObjLayer = -1;
+    R.layerObj = null; R.layerObjLayer = -1; R.past = null; R.pastSup = null; R.ahead = null; R.pastDirty = true;
     const pg = new THREE.LineSegmentsGeometry();
     pg.setPositions(new Float32Array(6)); pg.setColors(new Float32Array(6));
     pg.setAttribute('instanceBead', new THREE.InstancedBufferAttribute(new Float32Array(2), 2));
@@ -580,6 +746,7 @@
     }
     applyShade();
     renderLegend(filColors);
+    R.pastDirty = true;
   }
   function applyShade() {
     shadeUniform.value = (prefs.shade === 'tube' || prefs.shade === 'layers') ? 1 : 0;
@@ -630,11 +797,7 @@
   let hudTimer = 0;
   const bedCenter = new THREE.Vector3();
 
-  function bedSlinger() {
-    if (prefs.motion === 'bed') return true;
-    if (prefs.motion === 'head') return false;
-    return !!(job && job.bed.bedSlinger);
-  }
+  function bedSlinger() { return C.bedSlides(prefs.motion, prefs.fixed, job && job.bed.bedSlinger); }
 
   function nozzleAt(t) {
     const k = C.moveAt(job, t);
@@ -643,6 +806,57 @@
     return { k, frac: st.frac, v: st.v,
              x: P[a] + (P[a + 3] - P[a]) * st.frac, y: P[a + 1] + (P[a + 4] - P[a + 1]) * st.frac, z: P[a + 2] + (P[a + 5] - P[a + 2]) * st.frac };
   }
+
+  /* "Layer only" with the model's shadow: the layers already printed are drawn as the shell they made (outer and overhang walls, top and bottom
+     surfaces), from the printed lines themselves, in place of the raw model, in their colours or ghosted (faded into the background, in the
+     filament's colour). One object holds all of the shell, and it is revealed up to the layer being printed.
+     The supports are drawn apart from the shell, since the model has none: the ones already printed, under the layer being printed (in the
+     colours of the view with "Lines in colour", otherwise as a see-through ghost, as the model's shadow is), and the ones still to be printed,
+     as the same ghost, wherever the shadow is on. */
+  const PAST_LOOKS = ['ghost', 'colour', 'mesh'];
+  const pastLook = () => (PAST_LOOKS.indexOf(prefs.pastLook) >= 0 ? prefs.pastLook : 'ghost');
+  function pastWanted() {                                // are the printed layers shown as lines? (not with the old look, and not without a shell to draw)
+    return !!(prefs.layerOnly && prefs.shadow && pastLook() !== 'mesh' && R.shell && R.shell.count > 0 && R.built === job);
+  }
+  function pastSupWanted() { return !!(prefs.layerOnly && prefs.shadow && R.built === job && R.sup && R.sup.count > 0); }
+  function aheadWanted() { return !!(prefs.shadow && R.built === job && R.sup && R.sup.count > 0); }
+  function dropStale() {
+    if (!R.pastDirty) return;
+    disposeObj(R.past); R.past = null; disposeObj(R.pastSup); R.pastSup = null; disposeObj(R.ahead); R.ahead = null; R.pastDirty = false;
+  }
+  /* The lines of a set of segments, in print order or reversed (so that the last ones can be drawn as a prefix, which is all a line object
+     can reveal). How they look: 'colour' (the colours of the view), 'fade' (the filament's colour faded into the background, opaque) or
+     'glass' (the filament's colour as the model's shadow has it, and see-through like it). */
+  function setLines(set, look, reverse) {
+    const n = set.count; if (!n) return null;
+    const pos = new Float32Array(n * 6), col = new Float32Array(n * 6), bead = new Float32Array(n * 2);
+    const bgc = hexRGB(cssVar('--bg', '#1e2023'));         // (in the space the line colours are in, which the scene's own colour is not)
+    const cols = String(job.config.filament_colour || job.config.extruder_colour || '').split(/[;,]/).map((t) => t.trim()).filter(Boolean);
+    const tint = cols.map((c) => shadowRGB(hexRGB(c))), neutral = shadowRGB(hexRGB('#9aa3ab'));
+    const FADE = 0.72;                                   // how much of the background a faded line takes
+    let o = reverse ? n - 1 : 0; const step = reverse ? -1 : 1;
+    for (let i = 0; i < set.keep.length; i++) {
+      if (!set.keep[i]) continue;
+      pos.set(R.pos.subarray(i * 6, i * 6 + 6), o * 6); bead[o * 2] = R.bead[i * 2]; bead[o * 2 + 1] = R.bead[i * 2 + 1];
+      if (look === 'colour') col.set(R.col.subarray(i * 6, i * 6 + 6), o * 6);
+      else {
+        const c = tint[job.tool[R.segMove[i]]] || tint[0] || neutral, f = look === 'fade' ? FADE : 0;
+        for (let q = 0; q < 3; q++) { const v = c[q] * (1 - f) + bgc[q] * f; col[o * 6 + q] = col[o * 6 + 3 + q] = v; }
+      }
+      o += step;
+    }
+    const obj = makeLines(pos, col, 0, bead, look === 'glass'); obj.visible = false; bedGroup.add(obj);
+    obj.userData.c0 = Array.from(col.subarray(0, 3));
+    return obj;
+  }
+  function ensurePast() {
+    dropStale();
+    if (R.past) return;
+    R.past = setLines(R.shell, pastLook() === 'ghost' ? 'fade' : 'colour', false);
+    R.pastC0 = R.past ? R.past.userData.c0 : null;
+  }
+  function ensurePastSup() { dropStale(); if (!R.pastSup) R.pastSup = setLines(R.sup, pastLook() === 'colour' ? 'colour' : 'glass', false); }
+  function ensureAhead() { dropStale(); if (!R.ahead) R.ahead = setLines(R.sup, 'glass', true); }
 
   function setLayerOnlyObject(layerIdx) {
     if (R.layerObjLayer === layerIdx && R.layerObj) return;
@@ -671,6 +885,28 @@
       R.main.visible = true; if (R.layerObj) R.layerObj.visible = false;
       if (done !== lastShown || force) { setCount(R.main, done); lastShown = done; }
     }
+    // the layers already printed, as their shell lines, under the layer shown
+    R.pastShown = 0;
+    if (pastWanted() && R.layerObj) {
+      ensurePast();
+      if (R.past) { R.pastShown = R.shell.before[R.layerObj.userData.base]; setCount(R.past, R.pastShown); R.past.visible = R.pastShown > 0; }
+    } else if (R.past) R.past.visible = false;
+    // the supports already printed, under the layer shown
+    R.pastSupShown = 0;
+    if (pastSupWanted() && R.layerObj) {
+      ensurePastSup();
+      if (R.pastSup) { R.pastSupShown = R.sup.before[R.layerObj.userData.base]; setCount(R.pastSup, R.pastSupShown); R.pastSup.visible = R.pastSupShown > 0; }
+    } else if (R.pastSup) R.pastSup.visible = false;
+    // the supports still to come (the layers after the one being printed), ghosted, with the shadow: the model's shape has none
+    R.aheadShown = 0;
+    if (aheadWanted()) {
+      ensureAhead();
+      if (R.ahead) {
+        const nl = layerIdx + 1, bnd = R.extPrefix[nl < job.layers.length ? job.layers[nl].first : job.moves];
+        R.aheadShown = R.sup.count - R.sup.before[bnd];
+        setCount(R.ahead, R.aheadShown); R.ahead.visible = R.aheadShown > 0;
+      }
+    } else if (R.ahead) R.ahead.visible = false;
 
     // the segment being extruded right now, drawn up to the nozzle
     if ((F[nz.k] & C.FL_EXTRUDE) && nz.frac > 0) {
@@ -698,6 +934,19 @@
       R.travel.geometry.setDrawRange(a * 2, Math.max(0, b - a) * 2);
     }
 
+    // the shadow of the model: what is above the nozzle, still to be printed (all of it while only one layer is shown)
+    if (prefs.shadow) {
+      ensureShadow();
+      if (R.shadow) {
+        // the plane keeps what is at or above this height: the top of the layer being printed (the nozzle's own height is no guide:
+        // the start G-code may lift it, and the end G-code parks it high). Nothing is cut off during the start G-code.
+        const cur = job.layers[layerIdx];
+        R.shadowClip = (prefs.layerOnly && !pastWanted()) || !cur || cur.start ? -1e6 : cur.z - 0.001;      // (only layer shown and no printed lines to stand for the model below: the whole model)
+        R.shadowPlane.constant = -R.shadowClip;
+        R.shadow.visible = true; R.shadowShown = true;
+      }
+    } else if (R.shadow && R.shadowShown) { R.shadow.visible = false; R.shadowShown = false; }
+
     // nozzle, bed and gantry
     const slinger = bedSlinger();
     const cy = (job.bed.y0 + job.bed.y1) / 2;
@@ -710,7 +959,8 @@
       headGroup.position.set(nz.x, nz.y, nz.z);
       gantry.position.set((job.bed.x0 + job.bed.x1) / 2, nz.y, nz.z + 12);
     }
-    if (prefs.follow) {
+    if (camV.on && camV.slides !== slinger) camViewSync();            // the bed started or stopped sliding: the lens is placed for that
+    if (prefs.follow && !prefs.fixed) {
       const target = headGroup.position.clone();
       const delta = target.sub(controls.target).multiplyScalar(0.18);
       controls.target.add(delta); camera.position.add(delta);
@@ -719,17 +969,46 @@
     dirty = true;
   }
 
+  /* The filament change card: while the playback is inside an AMS filament change (cut, unload, load, flush, wipe, back to the
+     print) it says which colours are being swapped, what is going on now, and how far through the change the printer is. */
+  const CHG_COLORS = ['', '#d9534f', '#e0913a', '#4aa3df', '#c7a26b', '#8f9aa3', '#6fbf73', '#9b7fd4'];
+  let chgShown = null;
+  function filColor(i) {
+    const c = String((job && job.config.filament_colour) || '').split(/[;,]/)[i];
+    return c && /^#?[0-9a-f]{3,8}$/i.test(c.trim()) ? (c.trim()[0] === '#' ? c.trim() : '#' + c.trim()) : '#9aa3ab';
+  }
+  function updateChangeCard(ph) {
+    const el = $('chg');
+    const c = ph && job ? C.changeAt(job, simT) : null;
+    if (!c) { if (chgShown !== null) { el.hidden = true; chgShown = null; } return; }
+    if (chgShown !== c) {                              // a new change: its colours and the bar of its phases
+      chgShown = c; el.hidden = false;
+      $('cgFrom').style.background = filColor(c.from); $('cgTo').style.background = filColor(c.to);
+      $('cgTitle').textContent = c.kind === 'nozzle' ? 'Switching nozzle \u00b7 ' + c.sides[0] + ' \u2192 ' + c.sides[1] + ' (filament ' + (c.from + 1) + ' \u2192 ' + (c.to + 1) + ')'
+                                                    : 'Changing filament \u00b7 ' + (c.from + 1) + ' \u2192 ' + (c.to + 1);
+      const tot = Math.max(1e-6, c.t1 - c.t0);
+      $('cgBar').innerHTML = c.segs.map((g) => '<i style="width:' + ((g.t1 - g.t0) / tot * 100).toFixed(3) + '%;background:' + CHG_COLORS[g.ph] + '" title="' + C.CHANGE_PHASES[g.ph] + '"></i>').join('');
+    }
+    const tot = Math.max(1e-6, c.t1 - c.t0);
+    $('cgPhase').textContent = C.CHANGE_PHASES[ph];
+    $('cgFill').style.width = Math.max(0, Math.min(100, (simT - c.t0) / tot * 100)).toFixed(1) + '%';
+    $('cgLeft').textContent = fmtLong(Math.max(0, c.t1 - simT)) + ' left';
+  }
+
   let hudState = null;
   function updateHud() {
     if (!job || !hudState) return;
     const nz = hudState, k = nz.k, L = job.layer[k], layer = job.layers[L];
     const startOffset = job.layers[0] && job.layers[0].start ? 1 : 0;
     const layerCount = job.layers.length - startOffset;
-    $('hTime').textContent = fmtTime(simT);
+    const left = prefs.timeShow === 'remaining';              // the large timer: the time passed, or the time left
+    $('hTime').textContent = fmtTime(left ? Math.max(0, job.total - simT) : simT);
+    $('hOf').textContent = left ? 'left of' : '/';
     $('hTotal').textContent = fmtTime(job.total);
-    $('hRemain').textContent = fmtLong(Math.max(0, job.total - simT));
-    if (layer && layer.start) $('hLayer').textContent = 'start G-code';
-    else $('hLayer').textContent = (L + 1 - startOffset) + ' / ' + layerCount;
+    $('hRemainLbl').textContent = left ? 'Elapsed' : 'Remaining';        // (the row below shows the other one)
+    $('hRemain').textContent = fmtLong(left ? Math.max(0, simT) : Math.max(0, job.total - simT));
+    if (layer && layer.start) $('hLayer').innerHTML = '<span class="of">start G-code</span>';
+    else $('hLayer').innerHTML = '<b>' + (L + 1 - startOffset) + '</b><span class="of"> / ' + layerCount + '</span>';      // the layer big, the total beside it
     const lp = layer ? (simT - layer.t0) / Math.max(1e-6, layer.t1 - layer.t0) : 0;
     $('hLayerBar').style.width = Math.round(Math.max(0, Math.min(1, lp)) * 100) + '%';
     $('hZ').textContent = nz.z.toFixed(2) + ' mm' + (layer && layer.h ? '  ·  h ' + layer.h.toFixed(2) : '');
@@ -739,7 +1018,10 @@
     else if (F & C.FL_EONLY) kind = '<span class="muted">' + (job.de[k] < 0 ? 'Retract' : (job.feat[k] === 18 ? 'Flush / purge' : 'Unretract / prime')) + '</span>';
     else if (F & C.FL_TRAVEL) kind = '<span class="muted">Travel</span>';
     else { const f = C.FEATURES[job.feat[k]]; kind = '<span class="dot" style="background:' + f[1] + '"></span>' + f[0]; }
+    const ph = job.phase ? job.phase[k] : 0;
+    if (ph) kind = '<span class="dot" style="background:' + CHG_COLORS[ph] + '"></span>' + C.CHANGE_PHASES[ph];     // what the filament change is doing
     $('hFeat').innerHTML = kind;
+    updateChangeCard(ph);
     const slow = job.aligned && job.plannerDur[k] > 0 ? 1 : 1;
     $('hSpeed').textContent = Math.round(nz.v * slow) + ' mm/s';
     $('hSpeedSet').textContent = (F & C.FL_DWELL) ? '' : 'of ' + Math.round(job.fcmd[k]) + ' set';
@@ -750,7 +1032,7 @@
     $('hAcc').textContent = (F & C.FL_DWELL) ? '–' : Math.round(job.ac[k]) + ' mm/s²';
     const fc = String(job.config.filament_colour || '').split(/[;,]/)[job.tool[k]];
     $('hTool').innerHTML = (fc ? '<span class="dot" style="background:' + fc.trim() + '"></span>' : '') + (job.tool[k] + 1);
-    $('hSrc').textContent = sourceLine(job.line[k]);
+    const srcTxt = sourceLine(job.line[k]); $('hSrc').textContent = srcTxt; if ($('hSrc').title !== srcTxt) $('hSrc').title = srcTxt;          // (the box has a fixed width: a long line is cut off, the whole of it is the tooltip)
     if (codeOpen) {
       const cur = job.line[k];
       if (cur !== codeLastCur) { codeLastCur = cur; codeFollowTo(!playing); renderCode(); }
@@ -852,7 +1134,7 @@
   }
   function setCodeOpen(open) {
     codeOpen = open && !!job;
-    $('codePanel').classList.toggle('open', codeOpen);
+    $('codePanel').classList.toggle('open', codeOpen); $('hud').classList.toggle('codeOpen', codeOpen);
     $('codePanel').setAttribute('aria-hidden', String(!codeOpen));
     $('codeToggle').setAttribute('aria-expanded', String(codeOpen));
     if (codeOpen) { renderCode(); setFollow(true); codeFollowTo(false); }
@@ -903,7 +1185,15 @@
       if (i % 2) { tg.fillStyle = 'rgba(127,137,142,.12)'; tg.fillRect(x0, trackY, Math.max(0.5, x1 - x0), trackH); }
     }
     tg.save(); roundRect(tg, 0, trackY, w, trackH, 6); tg.clip();
-    tg.fillStyle = accent; tg.globalAlpha = 0.85; tg.fillRect(0, trackY, X(simT), trackH); tg.globalAlpha = 1; tg.restore();
+    tg.fillStyle = accent; tg.globalAlpha = 0.85; tg.fillRect(0, trackY, X(simT), trackH); tg.globalAlpha = 1;
+    // filament changes: a band along the lower half of the track from the colour that goes to the colour that comes, at least 4 px wide
+    for (const c of job.changes || []) {
+      const x0 = X(c.t0), x1 = Math.max(x0 + 4, X(c.t1));
+      const g = tg.createLinearGradient(x0, 0, x1, 0); g.addColorStop(0, filColor(c.from)); g.addColorStop(1, filColor(c.to));
+      tg.fillStyle = g; tg.fillRect(x0, trackY + trackH * 0.45, x1 - x0, trackH * 0.55);
+      tg.strokeStyle = 'rgba(0,0,0,.45)'; tg.lineWidth = 1; tg.strokeRect(x0 + 0.5, trackY + trackH * 0.45 + 0.5, x1 - x0 - 1, trackH * 0.55 - 1);
+    }
+    tg.restore();
     // layer ticks
     const n = job.layers.length, every = n > 400 ? 50 : n > 150 ? 20 : n > 50 ? 10 : 5;
     tg.fillStyle = fg; tg.globalAlpha = 0.35;
@@ -946,7 +1236,8 @@
     const k = C.moveAt(job, t), L = job.layer[k], so = job.layers[0] && job.layers[0].start ? 1 : 0;
     const ev = job.events.find(ev => Math.abs(((ev.move < job.moves ? job.t0[ev.move] : job.total) - t) / job.total * r.width) < 6);
     const tip = $('tip'); tip.style.display = 'block'; tip.style.left = Math.max(60, Math.min(r.width - 60, tlHover)) + 'px';
-    tip.textContent = fmtTime(t) + '  ·  ' + (job.layers[L] && job.layers[L].start ? 'start' : 'layer ' + (L + 1 - so)) + (ev ? '  ·  ' + ev.label : '');
+    const chg = job.phase && job.phase[k] ? C.CHANGE_PHASES[job.phase[k]] : '';
+    tip.textContent = fmtTime(t) + '  ·  ' + (job.layers[L] && job.layers[L].start ? 'start' : 'layer ' + (L + 1 - so)) + (ev ? '  ·  ' + ev.label : '') + (chg ? '  ·  ' + chg : '');
     drawTimeline();
   });
   $('tl').addEventListener('pointerup', () => { dragging = false; });
@@ -955,12 +1246,22 @@
   /* ------------------------------------------------------------------ transport */
   function seek(t) {
     if (!job) return;
+    if (live.on) liveSet(false);           // scrubbing, stepping and jumping are the user taking over
     simT = Math.max(0, Math.min(job.total, t));
     updateScene(true); updateHud();
   }
-  function setPlaying(p) {
+  /* Why playback stopped when it was not the pause button (a stop the user did not ask for is the thing to look for when it "pauses by
+     itself"): the Problem report and the debug recording list them. Stops by the transport (pause, the step and jump buttons, keys) say nothing. */
+  const stops = [];
+  function noteStop(what) {
+    stops.push({ at: Date.now(), t: simT, what: what }); if (stops.length > 20) stops.shift();
+    if (dbg.on) dbgWrite({ k: 'ev', t: dbgT(), what: 'stop', why: what });
+  }
+  function setPlaying(p, why) {                    // why: given by what stops playback on its own
     if (!job) p = false;
+    if (p && live.on) liveSet(false);      // play while Live: carry on from here at the chosen speed
     if (p && simT >= job.total - 1e-6) simT = 0;
+    if (!p && playing && why) noteStop(why);
     playing = p; lastFrame = performance.now();
     $('playIco').innerHTML = p ? '<rect x="6.5" y="5" width="4" height="14" rx="1"/><rect x="13.5" y="5" width="4" height="14" rx="1"/>'
                                : '<path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.4-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5z"/>';
@@ -1026,9 +1327,10 @@
   document.addEventListener('keydown', (e) => {
     if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT')) return;
     if (e.ctrlKey || e.metaKey || e.altKey) return;
-    if (X.open) return;
+    if (X.open || live.dlgOpen) return;
     switch (e.key) {
       case 'e': case 'E': if (job) { e.preventDefault(); openExport(); } break;
+      case 'v': case 'V': if (host) { e.preventDefault(); pipShow(!pip.on); } break;
       case ' ': e.preventDefault(); setPlaying(!playing); break;
       case 'ArrowRight': e.preventDefault(); stepMove(1); break;
       case 'ArrowLeft': e.preventDefault(); stepMove(-1); break;
@@ -1040,8 +1342,10 @@
       case '-': case '_': bumpSpeed(-1); break;
       case 't': case 'T': toggle('travel', $('tTravel')); break;
       case 'l': case 'L': toggle('layerOnly', $('tLayer')); break;
-      case 'f': case 'F': toggle('follow', $('tFollow')); break;
+      case 'f': case 'F': cameraMode('follow'); break;
+      case 'x': case 'X': cameraMode('fixed'); break;
       case 'g': case 'G': setCodeOpen(!codeOpen); break;
+      case 'c': case 'C': if (job) frame('cam'); break;
     }
   });
 
@@ -1049,13 +1353,19 @@
   function toggle(key, btn) { prefs[key] = !prefs[key]; btn.classList.toggle('on', prefs[key]); savePrefs(); updateScene(true); }
   function syncOptionUI() {
     $('tTravel').classList.toggle('on', prefs.travel); $('tLayer').classList.toggle('on', prefs.layerOnly);
-    $('tFollow').classList.toggle('on', prefs.follow);
+    $('tFollow').classList.toggle('on', !!prefs.follow && !prefs.fixed); $('tFixed').classList.toggle('on', !!prefs.fixed);
     $('colorSel').value = prefs.color; $('motionSel').value = prefs.motion; $('lineSel').value = prefs.lines;
-    $('timingSel').value = prefs.timing; showSpeed();
-    $('pauseLeaveChk').checked = prefs.pauseOnLeave !== false;
-    $('headChk').checked = prefs.head !== false; $('gantryChk').checked = prefs.gantry !== false;
+    $('timingSel').value = prefs.timing; showSpeed(); $('learnChk').checked = prefs.learn !== false; $('bgLearnChk').checked = prefs.learnBackground !== false; $('bgLearnChk').disabled = prefs.learn === false; renderLearn();
+    $('pauseLeaveChk').checked = prefs.pauseOnLeave !== false; $('prnChk').checked = prefs.printerCard !== false;
+    $('dbgDir').value = typeof prefs.dbgDir === 'string' ? prefs.dbgDir : '';
+    syncMouse(); $('headChk').checked = prefs.head !== false; $('gantryChk').checked = prefs.gantry !== false; $('shadowChk').checked = !!prefs.shadow; $('pastSel').value = pastLook();
+    $('timeShowSel').value = prefs.timeShow === 'remaining' ? 'remaining' : 'elapsed';
+    $('viewSel').value = startView(); $('viewSel').disabled = !savedView(); $('viewClear').disabled = !savedView(); if (viewCur === 'custom' && !savedView()) viewMark(null);
+    $('vMine').title = savedView() ? 'Your saved view (Shift-click saves the current view as your own)' : 'Your own view: set the camera the way you want, then Shift-click here to save it';
     $('shadeSel').value = prefs.shade || 'tube';
+    $('aaSel').value = aaMode(); $('softSel').value = softenMode(); $('aaNote').textContent = aaCaption();
     headGroup.visible = prefs.head !== false; gantry.visible = prefs.gantry !== false;
+    syncCamUI();
   }
   $('optBtn').onclick = (e) => { e.stopPropagation(); $('optPanel').hidden = !$('optPanel').hidden; $('optBtn').classList.toggle('on', !$('optPanel').hidden); };
   document.addEventListener('pointerdown', (e) => {
@@ -1065,7 +1375,7 @@
   });
   (function about() {
     const info = window.PLAYBACK_ABOUT; if (!info) return;
-    $('verText').textContent = 'Real G-code Playback v' + info.version;
+    $('verText').textContent = 'Real-time G-code Monitor' + (VARIANT ? ' ' + VARIANT.charAt(0).toUpperCase() + VARIANT.slice(1) : '') + ' v' + info.version + (window.PLAYBACK_BUILD ? ' \u00b7 build ' + window.PLAYBACK_BUILD : '');
     const esc = (t) => String(t).replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
     $('changelog').innerHTML = info.entries.map(e => '<h5>v' + esc(e.version) + ' <span>' + esc(e.date || '') + '</span></h5><ul>' +
       e.changes.map(c => '<li>' + esc(c) + '</li>').join('') + '</ul>').join('');
@@ -1095,13 +1405,63 @@
     if (job) toast('Print time ' + (job.total < before ? '−' : '+') + fmtLong(Math.abs(job.total - before)) + ' → ' + fmtLong(job.total));
     if (wasPlaying) setPlaying(true);
   }
+  $('learnChk').onchange = () => { prefs.learn = $('learnChk').checked; savePrefs(); if (!prefs.learn) learnFlush('switched off'); $('bgLearnChk').disabled = !prefs.learn; liveLearningSay(); retimeJob(); renderLearn(); bgKick(2000); };
+  $('bgLearnChk').onchange = () => { prefs.learnBackground = $('bgLearnChk').checked; savePrefs(); bgKick(2000); };
+  let learnSure = 0;
+  $('learnReset').onclick = () => {
+    if (!learnSure) { learnSure = setTimeout(() => { learnSure = 0; $('learnReset').textContent = 'Forget what was learned'; }, 4000); $('learnReset').textContent = 'Click again to forget'; return; }
+    clearTimeout(learnSure); learnSure = 0; $('learnReset').textContent = 'Forget what was learned';
+    const st = timeStore(); for (const k of Object.keys(st.models)) if (ownKey(k)) delete st.models[k];
+    savePrefs(); retimeJob(); renderLearn(); toast('Learned timing forgotten for ' + printerName());
+  };
   $('pauseLeaveChk').onchange = () => { prefs.pauseOnLeave = $('pauseLeaveChk').checked; savePrefs(); };
+  $('dbgChk').onchange = () => { if ($('dbgChk').checked) dbgStart(); else dbgStop(); };
+  $('dbgSave').onclick = (e) => { e.preventDefault(); dbgSave(false); };
+  $('dbgDir').onchange = () => { prefs.dbgDir = $('dbgDir').value.trim().replace(/^(["'])(.*)\1$/, '$2').trim(); $('dbgDir').value = prefs.dbgDir; savePrefs(); };       // a path pasted with quotes is still the path
+  $('prnChk').onchange = () => { prefs.printerCard = $('prnChk').checked; savePrefs(); renderPrinter(); };
   $('headChk').onchange = () => { prefs.head = $('headChk').checked; headGroup.visible = prefs.head; savePrefs(); dirty = true; };
   $('gantryChk').onchange = () => { prefs.gantry = $('gantryChk').checked; gantry.visible = prefs.gantry; savePrefs(); dirty = true; };
+  /* The mouse, as OrcaSlicer's Preferences -> Control has it: what a drag with each button does, and which way the wheel zooms.
+     The options and the button at the corner of the view say the same. */
+  const DRAG_WORD = { none: 'does nothing', pan: 'pans', rotate: 'rotates' };
+  function syncMouse() {
+    const m = C.dragMap(prefs.drag, prefs.swapMouse), d = C.DRAG_DEFAULTS;
+    $('dragLeft').value = m.left; $('dragMiddle').value = m.middle; $('dragRight').value = m.right;
+    $('wheelRevChk').checked = !!prefs.reverseWheel;
+    $('vMouse').classList.toggle('on', m.left !== d.left || m.middle !== d.middle || m.right !== d.right);
+    $('vMouse').title = 'Mouse: the left button ' + DRAG_WORD[m.left] + ', the middle button ' + DRAG_WORD[m.middle] + ', the right button ' + DRAG_WORD[m.right]
+      + '. Click to swap the left and right buttons. Set all three in Options, to match OrcaSlicer\u2019s Preferences \u2192 Control.';
+  }
+  function setDrag(button, action) {
+    const m = C.dragMap(prefs.drag, prefs.swapMouse); m[button] = action;
+    prefs.drag = m; prefs.swapMouse = false; savePrefs(); syncMouse();
+  }
+  $('dragLeft').onchange = () => setDrag('left', $('dragLeft').value);
+  $('dragMiddle').onchange = () => setDrag('middle', $('dragMiddle').value);
+  $('dragRight').onchange = () => setDrag('right', $('dragRight').value);
+  $('wheelRevChk').onchange = () => { prefs.reverseWheel = $('wheelRevChk').checked; savePrefs(); syncMouse(); };
+  $('vMouse').onclick = () => { const m = C.dragMap(prefs.drag, prefs.swapMouse); setDrag('left', m.right); setDrag('right', m.left); };
+  $('pastSel').onchange = () => { prefs.pastLook = $('pastSel').value; savePrefs(); R.pastDirty = true; if (job) updateScene(true); };
+  $('shadowChk').onchange = () => { prefs.shadow = $('shadowChk').checked; savePrefs(); if (prefs.shadow && R.modelState === 'failed') R.modelState = null; updateScene(true); };
   $('shadeSel').onchange = () => { prefs.shade = $('shadeSel').value; savePrefs(); recolor(); };
+  $('aaSel').onchange = () => { prefs.aa = $('aaSel').value; savePrefs(); $('aaNote').textContent = aaCaption(); aaChanged(); };
+  $('softSel').onchange = () => { const m = $('softSel').value; prefs.softenMode = m; prefs.soften = m !== 'off'; savePrefs(); aaChanged(); };
   $('tTravel').onclick = () => toggle('travel', $('tTravel'));
   $('tLayer').onclick = () => toggle('layerOnly', $('tLayer'));
-  $('tFollow').onclick = () => toggle('follow', $('tFollow'));
+  /* Camera: "Follow" glides the camera along with the nozzle; "Fixed" keeps the camera, the bed and the print still and
+     lets only the nozzle move (a bed-slinger's bed then stops sliding). They exclude each other; with neither on the
+     camera stays where you put it and the printer's own motion shows. Switching must not make the print jump on screen. */
+  function cameraMode(key) {
+    const on = !prefs[key], other = key === 'follow' ? 'fixed' : 'follow';
+    const before = bedGroup.position.y;                          // where the bed sits in the scene right now
+    prefs[key] = on; if (on) prefs[other] = false;
+    $('tFollow').classList.toggle('on', !!prefs.follow); $('tFixed').classList.toggle('on', !!prefs.fixed);
+    savePrefs(); updateScene(true);
+    const shift = bedGroup.position.y - before;                  // the bed stopped (or started) sliding: carry the camera with it
+    if (shift) { controls.target.y += shift; camera.position.y += shift; controls.sync(); controls.update(); dirty = true; }
+  }
+  $('tFollow').onclick = () => cameraMode('follow');
+  $('tFixed').onclick = () => cameraMode('fixed');
   function recolor() {
     if (!job) return;
     computeColors();
@@ -1116,110 +1476,1374 @@
     if (!job) return;
     const frac = simT / job.total;
     C.applyTiming(job, prefs.timing === 'aligned');
+    C.applyLearned(job, learnedFor(job, live.on ? live.st : null)); if (live.on) C.liveRebase(live.trk);
     simT = frac * job.total; describeTiming();
     if (prefs.color === 'layertime') { computeColors(); if (R.main.userData.thin) R.main.geometry.attributes.color.needsUpdate = true; else R.main.geometry.setColors(R.col); }
     updateScene(true); updateHud();
   };
 
   /* ------------------------------------------------------------------ camera */
+  /* "My view": the camera as the user left it, kept with the preferences and used to open a print in place of the isometric view when
+     chosen. It is kept relative to the print (which way the camera looks from, how far in terms of the print's size, and where the target
+     lies against the print's middle, in print sizes), so it frames a bigger or smaller print the same way. */
+  const pipShiftW = new THREE.Vector3();             // how far the camera was moved to make room for the camera picture (world units)
+  const frameOf = () => {
+    const m = job.bed.model, size = Math.max(m.maxX - m.minX, m.maxY - m.minY, m.maxZ - m.minZ, 20), yOff = bedSlinger() ? bedGroup.position.y : 0;
+    return { cx: (m.minX + m.maxX) / 2, cy: (m.minY + m.maxY) / 2 + yOff, cz: (m.minZ + m.maxZ) / 2, size, d: size * 1.7 + 18 };
+  };
+  const finite3 = (a) => Array.isArray(a) && a.length === 3 && a.every((v) => typeof v === 'number' && isFinite(v));
+  function savedView() {
+    const v = prefs.view;
+    return v && finite3(v.dir) && finite3(v.off) && typeof v.k === 'number' && isFinite(v.k) && v.k > 0.05 && v.k < 50 && Math.hypot(v.dir[0], v.dir[1], v.dir[2]) > 1e-6 ? v : null;
+  }
+  const startView = () => (prefs.viewDefault === 'custom' && savedView() ? 'custom' : 'iso');
+  function viewSave() {
+    if (!job) { toast('Load a print first, then set the view you want.', true); return; }
+    if (camV.on) { toast('The camera view is not kept as your own view: pick another view, set it the way you want, then save it.'); return; }
+    const f = frameOf(), t = controls.target.clone().sub(pipShiftW), v = camera.position.clone().sub(controls.target), dist = v.length();      // (without the room made for the camera picture)
+    if (dist < 1e-6) return;
+    const r = (x) => Math.round(x * 1e5) / 1e5, first = !savedView();
+    prefs.view = { dir: v.divideScalar(dist).toArray().map(r), k: r(dist / f.d), off: [r((t.x - f.cx) / f.size), r((t.y - f.cy) / f.size), r((t.z - f.cz) / f.size)] };
+    if (first) prefs.viewDefault = 'custom';
+    savePrefs(); viewMark('custom'); syncOptionUI();
+    toast(first ? 'View saved. New prints will open in it (Options → New prints open in).' : 'View saved.');
+  }
+  function viewClear() { prefs.view = {}; prefs.viewDefault = 'iso'; savePrefs(); syncOptionUI(); toast('Saved view forgotten: new prints open in the isometric view.'); }
+  /* Which view button's view is on screen: 'iso', 'top', 'front', 'custom' (Mine) or 'cam', or null once the user has turned, panned or zoomed
+     it (viewCur, kept near the camera's own state). Only that button is lit. (Follow and the room made for the camera picture move the view along
+     without changing it.) */
+  function viewMark(v) {
+    viewCur = v || null;
+    const lit = { vIso: 'iso', vTop: 'top', vFront: 'front', vMine: 'custom', vCam: 'cam' };
+    for (const id in lit) $(id).classList.toggle('on', viewCur === lit[id]);
+  }
+  controls.moved = () => { if (viewCur) viewMark(null); };
   function frame(view) {
     if (!job) return;
-    const m = job.bed.model, bed = job.bed;
-    const cx = (m.minX + m.maxX) / 2, cy = (m.minY + m.maxY) / 2, cz = (m.minZ + m.maxZ) / 2;
-    const size = Math.max(m.maxX - m.minX, m.maxY - m.minY, m.maxZ - m.minZ, 20);
+    if (view === 'cam') return camViewEnter();
+    camViewLeave();
+    viewMark(view === 'top' || view === 'front' ? view : view === 'custom' && savedView() ? 'custom' : view === 'bed' ? null : 'iso');
+    const m = job.bed.model, bed = job.bed, f = frameOf();
     const yOff = bedSlinger() ? bedGroup.position.y : 0;
-    const target = new THREE.Vector3(cx, cy + yOff, cz);
-    const d = size * 1.7 + 18;
+    const target = new THREE.Vector3(f.cx, f.cy, f.cz);
+    const d = f.d;
     let dir;
     if (view === 'top') dir = new THREE.Vector3(0, -1e-5, 1);          // straight down, front of the bed at the bottom
     else if (view === 'front') dir = new THREE.Vector3(0, -1, 0.12);
     else if (view === 'bed') { const s = Math.max(bed.x1 - bed.x0, bed.y1 - bed.y0); target.set((bed.x0 + bed.x1) / 2, (bed.y0 + bed.y1) / 2 + yOff, 0); dir = new THREE.Vector3(-0.55, -1, 0.8); return place(target, dir.normalize().multiplyScalar(s * 1.6)); }
+    else if (view === 'custom' && savedView()) {
+      const v = savedView(); target.add(new THREE.Vector3(v.off[0], v.off[1], v.off[2]).multiplyScalar(f.size));
+      return place(target, new THREE.Vector3(v.dir[0], v.dir[1], v.dir[2]).normalize().multiplyScalar(v.k * d));
+    }
     else dir = new THREE.Vector3(-0.6, -1, 0.75);
     place(target, dir.normalize().multiplyScalar(d));
   }
   function place(target, offset) {
+    pipShiftW.set(0, 0, 0);
     controls.target.copy(target); camera.position.copy(target).add(offset); camera.updateProjectionMatrix(); controls.sync(); controls.update(); dirty = true;
+    pipAvoid();
+  }
+  /* The view from the printer's camera (the Cam button): a view like the others (Iso, Top, Front), put where the printer's camera is, looking where it
+     looks, with its field of view, so the replay is seen from the same place and at the same angle as the camera's picture. It is the camera of an A1 on
+     the Pivot Pro post by default (core.js, CAM_VIEW) and can be set in Options. The camera is part of the printer's frame: with the bed sliding under the
+     nozzle (the A1) it stays where it is while the bed moves, as in the real picture. After that the view can be turned, panned and zoomed as any other;
+     it keeps the lens's field of view until another view is picked. */
+  const camViewOk = () => !!job && C.camViewApplies(job.bed);
+  /* each printer has its own camera, so its own Cam view settings (prefs.camViewBy, by printer); the settings kept before there could be several
+     printers (prefs.camView) are the first printer's */
+  function camRaw() {
+    const by = prefs.camViewBy && typeof prefs.camViewBy === 'object' ? prefs.camViewBy : {}, id = printerId();
+    if (by[id] && typeof by[id] === 'object') return by[id];
+    return id === 'p1' && prefs.camView && typeof prefs.camView === 'object' ? prefs.camView : {};
+  }
+  function camPut(cfg) {
+    const by = prefs.camViewBy && typeof prefs.camViewBy === 'object' ? Object.assign({}, prefs.camViewBy) : {};
+    by[printerId()] = cfg; prefs.camViewBy = by;
+  }
+  const stageSize = () => { const r = canvas.getBoundingClientRect(); return [Math.max(1, r.width), Math.max(1, r.height)]; };      // (as resize() has it)
+  function camViewPlace() {
+    if (!camViewOk()) return;
+    const slides = bedSlinger(), pose = C.camViewPose(job.bed, C.camViewCfg(camRaw()), slides);
+    pipShiftW.set(0, 0, 0); camV.slides = slides;
+    camera.position.fromArray(pose.pos); controls.target.fromArray(pose.target);
+    setAspect(...stageSize());
+    controls.sync(); controls.update(); camV.pos = camera.position.clone(); camV.target = controls.target.clone(); dirty = true;
+    pipAvoid();                                          // (room for the camera picture, as the other views make it)
+  }
+  const camViewUntouched = () => !!(camV.on && camV.pos && camera.position.clone().sub(pipShiftW).distanceTo(camV.pos) < 1e-6 && controls.target.clone().sub(pipShiftW).distanceTo(camV.target) < 1e-6);      // still where it was put (not counting the room made for the camera picture)
+  function camViewSync() { if (camViewUntouched()) camViewPlace(); else camV.slides = bedSlinger(); }      // (a view that has been moved is left where it is, as the other views are)
+  function camViewEnter() {
+    if (!camViewOk()) { toast("The camera view is made for the A1's 256 mm plate."); return; }
+    camV.on = true; viewMark('cam');
+    camViewPlace();
+  }
+  function camViewLeave() {
+    if (!camV.on) return;
+    camV.on = false; camV.pos = camV.target = null;
+    setAspect(...stageSize()); dirty = true;
+  }
+  const CAM_FIELDS = [['cvFov', 'fov'], ['cvLensX', 'lensX'], ['cvFront', 'front'], ['cvH', 'h'], ['cvHead', 'head'], ['cvPitch', 'pitch']];
+  function syncCamUI() {
+    const cfg = C.camViewCfg(camRaw());
+    for (const [id, k] of CAM_FIELDS) if (document.activeElement !== $(id)) $(id).value = String(Math.round(cfg[k] * 100) / 100);
+    const opts = [...$('cvAspect').options].map((o) => +o.value);
+    $('cvAspect').value = String(opts.reduce((b, v) => (Math.abs(v - cfg.aspect) < Math.abs(b - cfg.aspect) ? v : b), opts[0]));
+  }
+  function camSet(key, value) {                        // one of the camera's settings changed (a number outside what is sensible is not taken)
+    const next = Object.assign({}, camRaw());
+    if (typeof value === 'number' && isFinite(value)) next[key] = value; else return;
+    const cfg = C.camViewCfg(next); if (cfg[key] !== value) return;
+    camPut(cfg); savePrefs();
+    if (camV.on) camViewPlace();
+  }
+  for (const [id, k] of CAM_FIELDS) {
+    $(id).oninput = () => camSet(k, parseFloat($(id).value));
+    $(id).onchange = () => { camSet(k, parseFloat($(id).value)); syncCamUI(); };
+  }
+  $('cvAspect').onchange = () => { camSet('aspect', parseFloat($('cvAspect').value)); syncCamUI(); };
+  $('cvReset').onclick = () => { camPut({}); savePrefs(); syncCamUI(); if (camV.on) camViewPlace(); };
+  /* The camera picture covers part of the view. With the print in its middle it hides a corner of it, so the print is moved over (the camera
+     is panned, nothing else changes) just far enough to be clear of the picture, and back when the picture goes. Worked out when the picture
+     comes up, when it is moved or resized and when a view is chosen; not while the view is being turned or zoomed. */
+  function printBox() {                                // the print's bounding box on screen, in the canvas's pixels
+    const m = job.bed.model, r = canvas.getBoundingClientRect(), off = bedGroup.position, v = new THREE.Vector3();
+    camera.updateMatrixWorld();
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const x of [m.minX, m.maxX]) for (const y of [m.minY, m.maxY]) for (const z of [m.minZ, m.maxZ]) {
+      v.set(x, y, z).add(off).project(camera);
+      if (!(v.z < 1)) continue;                        // behind the camera
+      const px = (v.x + 1) / 2 * r.width, py = (1 - v.y) / 2 * r.height;
+      x0 = Math.min(x0, px); y0 = Math.min(y0, py); x1 = Math.max(x1, px); y1 = Math.max(y1, py);
+    }
+    return x0 < x1 && y0 < y1 ? [x0, y0, x1, y1] : null;
+  }
+  const rectArea = (a) => Math.max(0, a[2] - a[0]) * Math.max(0, a[3] - a[1]);
+  const rectCut = (a, b) => rectArea([Math.max(a[0], b[0]), Math.max(a[1], b[1]), Math.min(a[2], b[2]), Math.min(a[3], b[3])]);
+  const PIP_ROOM = 14;                                 // px kept between the print and the picture
+  function pipRelease() {                              // the print goes back to where it was
+    if (pipShiftW.lengthSq() === 0) return;
+    camera.position.sub(pipShiftW); controls.target.sub(pipShiftW); pipShiftW.set(0, 0, 0);
+    controls.sync(); controls.update(); dirty = true;
+  }
+  function pipAvoid() {
+    pipRelease();
+    if (!job || !pip.on || pipEl.hidden) return;
+    const cr = canvas.getBoundingClientRect(), pr = pipEl.getBoundingClientRect(), W = cr.width, H = cr.height;
+    if (!(W > 0 && H > 0)) return;
+    const B = printBox(); if (!B) return;
+    const P = [pr.left - cr.left - PIP_ROOM, pr.top - cr.top - PIP_ROOM, pr.right - cr.left + PIP_ROOM, pr.bottom - cr.top + PIP_ROOM];
+    if (rectCut(B, P) <= 0) return;                    // clear of it already
+    const obst = ['hud', 'viewbtns', 'prn'].map((id) => $(id)).filter((e) => e && !e.hidden && e.offsetParent !== null).map((e) => {
+      const q = e.getBoundingClientRect(); return [q.left - cr.left - 8, q.top - cr.top - 8, q.right - cr.left + 8, q.bottom - cr.top + 8]; });
+    const base = Math.max(1, rectArea(B));
+    const score = (dx, dy) => {                        // how bad it is to have the print here: under the picture or off the screen most, under the other panels a little
+      const b = [B[0] + dx, B[1] + dy, B[2] + dx, B[3] + dy];
+      return 100 * rectCut(b, P) / base + 100 * (rectArea(b) - rectCut(b, [0, 0, W, H])) / base + 15 * obst.reduce((t, o) => t + rectCut(b, o), 0) / base + 20 * (Math.abs(dx) + 1.6 * Math.abs(dy)) / Math.max(W, H);
+    };
+    let best = [0, 0], bestS = score(0, 0);
+    for (const c of [[P[0] - B[2], 0], [P[2] - B[0], 0], [0, P[1] - B[3]], [0, P[3] - B[1]]]) { const sc = score(c[0], c[1]); if (sc < bestS - 1e-9) { bestS = sc; best = c; } }      // (up and down count for more than sideways: the print is moved over)
+    if (!best[0] && !best[1]) return;
+    const f = frameOf(), move = controls.panPx(best[0], best[1], new THREE.Vector3(f.cx, f.cy, f.cz).add(bedGroup.position));
+    pipShiftW.copy(move); controls.update(); dirty = true;
   }
   $('vIso').onclick = () => frame('iso'); $('vTop').onclick = () => frame('top');
-  $('vFront').onclick = () => frame('front'); $('vFit').onclick = () => frame('iso');
+  $('vCam').onclick = () => frame('cam');
+  $('vFront').onclick = () => frame('front'); $('vFit').onclick = () => frame(startView());
+  $('vMine').onclick = (e) => { if (e.shiftKey) viewSave(); else if (savedView()) frame('custom'); else toast('No saved view yet: set the camera the way you want, then Shift-click Mine (or use Options) to save it.'); };
+  $('viewSave').onclick = viewSave; $('viewClear').onclick = viewClear;
+  $('viewSel').onchange = () => { prefs.viewDefault = $('viewSel').value === 'custom' && savedView() ? 'custom' : 'iso'; savePrefs(); syncOptionUI(); };
+  $('timeShowSel').onchange = () => { prefs.timeShow = $('timeShowSel').value === 'remaining' ? 'remaining' : 'elapsed'; savePrefs(); updateHud(); };
+  $('hTimer').onclick = () => { prefs.timeShow = prefs.timeShow === 'remaining' ? 'elapsed' : 'remaining'; savePrefs(); syncOptionUI(); updateHud(); };
+
+
+  /* ------------------------------------------------------------------ the top bar's text
+     What the top bar says on its left (the file, how it was timed, what the printer is doing) is cut off with an ellipsis when there is not
+     room for it all: the buttons on its right always keep theirs. Pointing at a piece that is cut off shows all of it; a click keeps it up, to
+     copy from, until the next click or Esc. The (i) button, there while anything is cut off, shows all of it at once. (A title a piece has of
+     its own is shown under it.) */
+  (function topTip() {
+    const tip = $('topTip'), more = $('topMore'), L = $('topL'), items = ['file', 'timingBadge', 'liveBadge'].map($);
+    let owner = null, pinned = false, raf = 0;
+    const cut = (el) => el.scrollWidth > el.clientWidth + 1;
+    const truncated = (el) => (el.id === 'file' ? [$('fileName'), $('fileInfo')].some(cut) : cut(el));
+    const anyCut = () => items.some((el) => !el.hidden && truncated(el)) || L.scrollWidth > L.clientWidth + 1;
+    function takeTitle(el) { if (el.title) { el.dataset.tipTitle = el.title; el.removeAttribute('title'); } }
+    function giveTitle(el) { if (el.dataset.tipTitle !== undefined) { if (!el.title) el.title = el.dataset.tipTitle; delete el.dataset.tipTitle; } }
+    const add = (tag, cls, text) => { const d = document.createElement(tag); if (cls) d.className = cls; d.textContent = text; tip.appendChild(d); };
+    function fill(el) {
+      tip.textContent = '';
+      if (el === more) {                                                        // everything the bar says
+        add('b', '', $('fileName').textContent); add('div', 'tipSub', $('fileInfo').textContent);
+        for (const e of [$('timingBadge'), $('liveBadge')]) if (!e.hidden && e.textContent) { add('div', 'tipRow', e.textContent); const t = e.title || e.dataset.tipTitle; if (t) add('div', 'tipSub', t); }
+        return;
+      }
+      add('b', '', el.id === 'file' ? $('fileName').textContent : el.textContent);
+      const sub = [el.id === 'file' ? $('fileInfo').textContent : '', el.dataset.tipTitle || ''].filter(Boolean).join('\n');
+      if (sub) add('div', 'tipSub', sub);
+    }
+    function place(el) {
+      const r = el.getBoundingClientRect(); tip.hidden = false;
+      tip.style.left = '8px';                                    // (measured from the edge: where it was before would squeeze it)
+      tip.style.left = Math.max(8, Math.min(r.left, window.innerWidth - tip.offsetWidth - 8)) + 'px'; tip.style.top = (r.bottom + 6) + 'px';
+    }
+    function hide() { if (owner) { giveTitle(owner); owner.setAttribute && owner.removeAttribute('aria-expanded'); } owner = null; pinned = false; tip.hidden = true; more.setAttribute('aria-expanded', 'false'); }
+    function show(el, pin) {
+      if (owner && owner !== el) hide();
+      owner = el; if (el !== more) takeTitle(el);
+      fill(el); place(el); if (pin) pinned = true;
+      if (el === more) more.setAttribute('aria-expanded', 'true');
+    }
+    for (const el of items) {
+      el.addEventListener('pointerenter', () => { if (!pinned && truncated(el)) show(el, false); });
+      el.addEventListener('pointerleave', () => { if (!pinned && owner === el) hide(); });
+      el.addEventListener('click', () => { if (pinned && owner === el) hide(); else if (truncated(el)) show(el, true); });
+    }
+    more.addEventListener('click', () => { if (owner === more) hide(); else show(more, true); });
+    document.addEventListener('pointerdown', (e) => { if (pinned && !tip.contains(e.target) && !(owner && owner.contains(e.target))) hide(); });
+    document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && owner) hide(); });
+    const refresh = () => {
+      raf = 0; const c = anyCut(); more.classList.toggle('idle', !c);
+      if (!owner) return;
+      if (!pinned && owner !== more && !truncated(owner)) { hide(); return; }
+      if (owner === more && !c) { hide(); return; }
+      if (owner !== more) takeTitle(owner);
+      fill(owner); place(owner);
+    };
+    const soon = () => { if (!raf) raf = setTimeout(refresh, 40); };            // (a timer, not a frame: a page nobody is looking at asks for no frames)
+    new ResizeObserver(soon).observe(L);
+    new MutationObserver(soon).observe(L, { childList: true, characterData: true, subtree: true, attributes: true, attributeFilter: ['title', 'hidden'] });
+    window.addEventListener('resize', soon);
+    soon();
+  })();
+
+  /* ------------------------------------------------------------------ anti-aliasing
+     The browser's own multisampling (antialias: true) only smooths what the rasteriser decides: the straight edges of each line's
+     quad. The round ends and joins of the beads are decided per pixel in the fragment shader (hit or discard), so they come out hard
+     whatever the browser does. The cure is more samples per pixel, which is what these modes are:
+       browser  the picture goes straight to the screen, as it always did
+       off      drawn once per pixel, no smoothing at all
+       msaa4    4x multisample target: smooths long straight edges, not the round ends
+       ss2      drawn at twice the width and height and averaged: every edge, every end
+       still    cheap (msaa4) while anything moves; once the view is still it is refined with 8 slightly shifted ss2 passes (32 samples) */
+  const AA_MODES = ['browser', 'off', 'msaa4', 'ss2', 'still'];
+  const AA_REFINE = 8, AA_IDLE_MS = 140, AA_MAX_PIXELS = 24e6;
+  const AA_JITTER = (() => {
+    const halton = (i, b) => { let f = 1, r = 0; while (i > 0) { f /= b; r += f * (i % b); i = Math.floor(i / b); } return r; };
+    const j = [[0, 0]];
+    for (let i = 1; i < AA_REFINE; i++) j.push([(halton(i, 2) - 0.5) * 0.5, (halton(i, 3) - 0.5) * 0.5]);
+    return j;
+  })();
+  const AA = { targets: new Map(), acc: null, accHalf: false, step: AA_REFINE, calmAt: 0, draws: 0, refined: 0, refines: 0, scale: 1, w: 0, h: 0, shown: 'browser',
+               samples: -1, attrAA: null, maxSamples: 0, webgl2: !!renderer.capabilities.isWebGL2 };
+  const aaV2 = new THREE.Vector2();
+  const aaQuadScene = new THREE.Scene(), aaQuadCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+  const AA_VS = 'varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4( position.xy, 0.0, 1.0 ); }';
+  const AA_FS = 'uniform sampler2D tex; uniform float alpha; varying vec2 vUv; void main() { gl_FragColor = vec4( texture2D( tex, vUv ).rgb, alpha ); }';
+  const aaMatBase = { vertexShader: AA_VS, fragmentShader: AA_FS, depthTest: false, depthWrite: false };
+  const aaBlitMat = new THREE.ShaderMaterial(Object.assign({ uniforms: { tex: { value: null }, alpha: { value: 1 } }, blending: THREE.NoBlending }, aaMatBase));
+  const aaMixMat = new THREE.ShaderMaterial(Object.assign({ uniforms: { tex: { value: null }, alpha: { value: 1 } }, transparent: true, blending: THREE.NormalBlending }, aaMatBase));
+  const aaQuad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), aaBlitMat);
+  aaQuad.frustumCulled = false; aaQuadScene.add(aaQuad);
+  (function aaProbe() {                                          // what the screen itself gives: tells whether 'browser' has any smoothing at all
+    try {
+      const gl = renderer.getContext();
+      renderer.setRenderTarget(null);
+      AA.samples = +gl.getParameter(gl.SAMPLES);
+      const at = gl.getContextAttributes && gl.getContextAttributes();
+      AA.attrAA = at ? !!at.antialias : null;
+      AA.maxSamples = AA.webgl2 ? +gl.getParameter(gl.MAX_SAMPLES) : 0;
+    } catch (e) { /* the report just says unknown */ }
+  })();
+  const aaMode = () => (AA_MODES.indexOf(prefs.aa) >= 0 ? prefs.aa : 'browser');
+  // off / width / view. Build 31 kept only an on-off 'soften', which carries over as 'width'.
+  const softenMode = () => (prefs.softenMode === 'width' || prefs.softenMode === 'view' ? prefs.softenMode : (prefs.soften ? 'width' : 'off'));
+  function aaScaleFor(w, h, want) {                              // never ask for a target the GPU cannot hold
+    const mx = renderer.capabilities.maxTextureSize || 4096;
+    let s = want;
+    while (s > 1 && (w * s > mx || h * s > mx || w * h * s * s > AA_MAX_PIXELS)) s--;
+    return s;
+  }
+  function aaTarget(samples, scale, w, h) {
+    const key = samples + 'x' + scale;
+    let rt = AA.targets.get(key);
+    if (!rt) {
+      rt = new THREE.WebGLRenderTarget(w * scale, h * scale, { samples, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: true, stencilBuffer: false });
+      // three gives a target's own depth buffer 16 bits, and the bed grid and the lines on it then fight over every pixel. A depth
+      // texture of the unsigned-int kind is 24 bits, like the screen's.
+      rt.depthTexture = new THREE.DepthTexture(w * scale, h * scale, THREE.UnsignedIntType);
+      AA.targets.set(key, rt);
+    } else if (rt.width !== w * scale || rt.height !== h * scale) rt.setSize(w * scale, h * scale);
+    return rt;
+  }
+  function aaAccumulator(w, h) {
+    if (!AA.acc) {
+      const ext = renderer.extensions;
+      AA.accHalf = !!(AA.webgl2 && (ext.has('EXT_color_buffer_float') || ext.has('EXT_color_buffer_half_float')));
+      AA.acc = new THREE.WebGLRenderTarget(w, h, { type: AA.accHalf ? THREE.HalfFloatType : THREE.UnsignedByteType, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, depthBuffer: false, stencilBuffer: false });
+    } else if (AA.acc.width !== w || AA.acc.height !== h) AA.acc.setSize(w, h);
+    return AA.acc;
+  }
+  function aaKeep(keys, keepAcc) {                               // give the GPU memory back for whatever the mode in use does not need
+    for (const [k, rt] of AA.targets) if (keys.indexOf(k) < 0) { rt.dispose(); AA.targets.delete(k); }
+    if (AA.acc && !keepAcc) { AA.acc.dispose(); AA.acc = null; }
+  }
+  function aaQuadTo(target, mat, tex, alpha) {                   // a full-screen copy of a texture, into a target (null: the screen)
+    mat.uniforms.tex.value = tex; mat.uniforms.alpha.value = alpha;
+    aaQuad.material = mat;
+    const ac = renderer.autoClear; renderer.autoClear = false;   // blending onto what is already there
+    try { renderer.setRenderTarget(target); renderer.render(aaQuadScene, aaQuadCam); } finally { renderer.autoClear = ac; renderer.setRenderTarget(null); }
+  }
+  function aaSceneTo(rt) {
+    renderer.setRenderTarget(rt);
+    try { renderer.render(scene, camera); } finally { renderer.setRenderTarget(null); }
+    AA.draws++;
+  }
+  function aaRefineStep(w, h) {                                  // one more shifted pass, averaged into what is there
+    const s = aaScaleFor(w, h, 2), rt = aaTarget(0, s, w, h), acc = aaAccumulator(w, h), k = AA.step, j = AA_JITTER[k];
+    camera.setViewOffset(w, h, j[0], j[1], w, h);
+    try { aaSceneTo(rt); } finally { camera.clearViewOffset(); }
+    if (k === 0) aaQuadTo(acc, aaBlitMat, rt.texture, 1);
+    else aaQuadTo(acc, aaMixMat, rt.texture, 1 / (k + 1));
+    aaQuadTo(null, aaBlitMat, acc.texture, 1);
+    AA.step = k + 1; AA.refined = AA.step; AA.refines++; AA.scale = s;
+  }
+  function drawScene(q) {                                        // every picture of the 3D view is made here; q: 1 a frame being exported, 2 a saved picture
+    const mode = aaMode();
+    softenUniform.value = { off: 0, width: 1, view: 2 }[softenMode()];
+    renderer.getDrawingBufferSize(aaV2);
+    const w = Math.max(1, Math.round(aaV2.x)), h = Math.max(1, Math.round(aaV2.y));
+    pixelScaleUniform.value = 2 / (camera.projectionMatrix.elements[5] * h);
+    AA.w = w; AA.h = h; AA.shown = mode; AA.refined = 0;
+    if (mode === 'browser') {
+      if (AA.targets.size || AA.acc) aaKeep([]);
+      AA.step = AA_REFINE; AA.draws++;
+      renderer.render(scene, camera);
+      return;
+    }
+    const ms = AA.webgl2 ? Math.min(4, renderer.capabilities.maxSamples || 4) : 0;
+    if (mode === 'ss2' || (mode === 'still' && q === 1)) {
+      const s = aaScaleFor(w, h, 2), rt = aaTarget(0, s, w, h);
+      AA.scale = s; AA.step = AA_REFINE;
+      aaSceneTo(rt); aaQuadTo(null, aaBlitMat, rt.texture, 1);
+      aaKeep(['0x' + s], mode === 'still');
+      return;
+    }
+    const rt = aaTarget(mode === 'off' ? 0 : ms, 1, w, h);
+    AA.scale = 1; AA.step = AA_REFINE;
+    aaSceneTo(rt); aaQuadTo(null, aaBlitMat, rt.texture, 1);
+    aaKeep(mode === 'still' ? [(ms) + 'x1', '0x' + aaScaleFor(w, h, 2)] : [(mode === 'off' ? 0 : ms) + 'x1'], mode === 'still');
+    if (mode === 'still') {
+      AA.step = 0; AA.calmAt = performance.now() + AA_IDLE_MS;
+      if (q === 2) while (AA.step < AA_REFINE) aaRefineStep(w, h);   // a saved picture is never left half-refined
+    }
+  }
+  function aaIdle(now) {                                         // called each frame while nothing else changed
+    if (AA.step >= AA_REFINE || aaMode() !== 'still' || now < AA.calmAt) return;
+    renderer.getDrawingBufferSize(aaV2);
+    aaRefineStep(Math.max(1, Math.round(aaV2.x)), Math.max(1, Math.round(aaV2.y)));
+  }
+  function aaChanged() {                                         // the mode or the softening was changed: draw again from scratch
+    AA.step = AA_REFINE; dirty = true;                           // drawn again from scratch; drawScene makes what the mode needs and drops the rest
+  }
+  function aaCaption() {
+    const m = aaMode(), scr = AA.samples < 0 ? 'unknown multisampling' : AA.samples > 1 ? AA.samples + '× multisampling' : 'no multisampling';
+    const base = 'This view’s screen has ' + scr + (AA.webgl2 ? '' : ' (WebGL 1)') + '. ';
+    const why = {
+      browser: AA.samples > 1 ? 'Round line ends are decided in the shader, so they stay hard; pick Supersample to smooth them.' : 'With none, “Browser default” and “Off” look the same.',
+      off: 'Nothing is smoothed: sharpest and fastest.',
+      msaa4: 'Smooths the long straight edges of lines, not their round ends.',
+      ss2: 'Draws at twice the width and height and averages: smooth everywhere, about 4× the work.',
+      still: 'Cheap while the picture moves; once still it sharpens over a moment to 32 samples per pixel.'
+    }[m];
+    return base + why;
+  }
 
   function resize() {
     const r = canvas.getBoundingClientRect();
     const w = Math.max(1, r.width), h = Math.max(1, r.height);
     renderer.setSize(w, h, false);
-    camera.aspect = w / h; camera.updateProjectionMatrix();
-    if (lineMat) { lineMat.resolution.set(w, h); lineMatPartial.resolution.set(w, h); }
-    dirty = true; drawTimeline();
+    setAspect(w, h);
+    if (lineMat) { lineMat.resolution.set(w, h); lineMatPartial.resolution.set(w, h); lineMatGhost.resolution.set(w, h); }
+    AA.step = AA_REFINE; dirty = true; drawTimeline();
   }
   new ResizeObserver(resize).observe($('stage'));
 
   function applyTheme() {
     const bg = cssVar('--bg', '#1e2023');
     scene.background = new THREE.Color(bg);
+    R.pastDirty = true;                                                       // (ghosted lines fade into this background)
+    if (R.shadow) { makeShadowObject(); if (job) updateScene(true); } else if (job && (R.past || R.pastSup || R.ahead)) updateScene(true);       // recoloured for the new theme
     dirty = true;
   }
 
   /* ------------------------------------------------------------------ main loop */
-  /* Leaving the Playback tab pauses. OrcaSlicer hides the tab's web view, which the page sees as
-     visibilitychange; as a second signal, a long gap between animation frames means the view was
-     not being drawn (hidden), which is treated the same way. */
-  let lastLoop = 0;
+  /* Out of view, this tab does nothing at all. Leaving the Playback tab (OrcaSlicer hides the tab's web view, which the page sees
+     as visibilitychange; see below for the other signals) pauses playback, stops drawing (no animation frame is asked for), stops
+     the camera's timer and tells the plugin, which shuts down its connections to the printer (Live and the camera) and posts
+     nothing more. Coming back starts all of that again. What arrives meanwhile is kept for the return: a print that was sent is
+     shown then, a newer slice is looked for then. */
+  let lastLoop = 0, rafId = 0, awayAt = 0, pendingSent = null;
+  let leaveTimer = 0, leaveSimT = null, blurAt = 0, inputAt = 0, leaveGraceMs = 4000;
+  function startLoop() { if (!rafId) rafId = requestAnimationFrame(loop); }
+  function stopLoop() { if (rafId) cancelAnimationFrame(rafId); rafId = 0; }
   /* OrcaSlicer hides a tab's panel without telling the web view inside it (on Windows the page stays
      "visible" and keeps animating), so visibilitychange alone never fires there. Clicking another tab
      does take keyboard focus away from the page, though: a window blur is treated as leaving, and the
      next focus or pointer movement inside the page as coming back. */
   let away = false;
-  function onLeave() {
-    away = true;
-    if (playing && prefs.pauseOnLeave !== false) setPlaying(false);
+  /* The focus alone going elsewhere is not yet leaving: a pop-up menu, a dialog, a notification or a click in another part of the window
+     takes it for a moment and gives it back, and treating each of those as leaving paused the playback "at random" (and shut down the
+     connection to the printer and the camera each time). A loss of focus is acted on only if the focus has not come back, and the page has not
+     been used, within a few seconds; playback is then paused where it was when the focus went. The page being hidden is acted on at once. */
+  function blurSoon() {
+    if (away || leaveTimer) return;
+    blurAt = performance.now(); leaveSimT = playing && job && !live.on ? simT : null;
+    if (leaveGraceMs <= 0) { onLeave('focus lost'); return; }
+    leaveTimer = setTimeout(() => {
+      leaveTimer = 0;
+      if (away || (document.hasFocus() && !document.hidden)) return;
+      if (leaveSimT !== null && playing && job && prefs.pauseOnLeave !== false && simT > leaveSimT) { simT = leaveSimT; updateScene(true); updateHud(); }          // (paused where it was when the focus went)
+      onLeave('focus lost');
+    }, leaveGraceMs);
   }
-  function onReturn() { away = false; send({ cmd: 'check_latest' }); }
-  document.addEventListener('visibilitychange', () => { if (document.hidden) onLeave(); else onReturn(); });
-  window.addEventListener('pagehide', onLeave);
-  window.addEventListener('blur', () => { if (!document.hasFocus()) onLeave(); });
-  window.addEventListener('focus', () => { if (away) onReturn(); });
-  document.addEventListener('pointermove', () => { if (away && !document.hidden) onReturn(); }, { passive: true });
-  document.addEventListener('pointerdown', () => { if (away && !document.hidden) onReturn(); }, true);
+  function blurCancel() {
+    if (!leaveTimer) return;
+    clearTimeout(leaveTimer); leaveTimer = 0; leaveSimT = null;
+    noteStop('the focus went elsewhere for ' + ((performance.now() - blurAt) / 1000).toFixed(1) + ' s and came back: ignored');
+  }
+  function onLeave(why) {
+    if (away) return;
+    if (leaveTimer) { clearTimeout(leaveTimer); leaveTimer = 0; leaveSimT = null; }
+    away = true; awayAt = performance.now();
+    // printing normally and heard from: the printer will go on while the tab is away, and the clock is put where it probably is on return
+    const running = live.on && live.st && live.st.state === 'running';
+    if (running && live.win && live.rate > 0 && live.link === 'online' && liveFresh()) live.coast = { t: simT, rate: live.rate };
+    else if (running && live.coasted && live.coastRate > 0 && live.coastedS < COAST_CHAIN_S) live.coast = { t: simT, rate: live.coastRate };       // away again before any report since coming back: the clock was put where the printer probably is, and it goes on from there
+    else live.coast = null;
+    learnFlush('away');                                        // before the recording's away note: nothing is written after it while the tab is out of view
+    if (dbg.on) dbgWrite({ k: 'ev', t: dbgT(), what: 'away', why: why || '' });
+    if (playing && prefs.pauseOnLeave !== false) setPlaying(false, 'you left the tab (' + (why || 'unknown') + ')');
+    stopLoop();
+    clearInterval(pip.timer); pip.timer = 0; camStreamStop(); vidStop();
+    send({ cmd: 'tab_away', why: why || '' });                     // the plugin closes its connections to the printer
+    live.learnSaid = undefined;
+  }
+  function onReturn(why) {
+    if (!away) return;
+    away = false;
+    const now = performance.now();
+    let coasted;
+    if (live.on && live.coast && job) {                            // the printer went on printing: the clock moves on by the time away, at the pace it has had over the last minutes; the first report says which layer and percent it is in
+      simT = coasted = C.liveCoast(live.trk, live.coast.t, (now - awayAt) / 1000, live.coast.rate, job.total);
+      live.win = null; live.rate = 0; live.coasted = true; live.coastRate = live.coast.rate; live.coastedS += (now - awayAt) / 1000; updateScene(true); updateHud();
+    }
+    live.coast = null;
+    if (dbg.on) dbgWrite({ k: 'ev', t: dbgT(), what: 'back', why: why || '', gap: dbgR((now - awayAt) / 1000), coast: coasted === undefined ? undefined : dbgR(coasted) });
+    if (dbg.pendingFinish) setTimeout(dbgFinish, 500);
+    if (playing && prefs.pauseOnLeave === false && job) {          // playback that goes on while away: the clock catches up by the time spent
+      simT = Math.min(job.total, simT + (now - awayAt) / 1000 * prefs.speed);
+      updateScene(true); updateHud();
+    }
+    lastLoop = 0; lastFrame = now; dirty = true;
+    startLoop();
+    send({ cmd: 'tab_back', why: why || '' });
+    send({ cmd: 'check_latest' });
+    bgKick();
+    if (live.on) {                                                 // Live and the camera were shut down while away: start them again
+      live.link = 'connecting'; live.at = now; live.badgeAt = 0;
+      send({ cmd: 'live_start', debug: dbg.on }); renderLiveBadge();
+    }
+    if (pip.on) {
+      pip.paused = false; pip.got = false; pip.lastAt = now;
+      pipMessage('Reconnecting to the camera\u2026'); pipTimerStart();
+      send({ cmd: 'camera_start' });
+    }
+    if (pendingSent) { const sent = pendingSent; pendingSent = null; onPrintSent(sent, true); }
+  }
+  /* OrcaSlicer hides a tab's panel without always telling the web view inside it, so there are several signals for "gone" (the page
+     is hidden, unloaded, or loses the keyboard focus to something outside it) and several for "back" (shown again, focused again,
+     or the pointer, a key or the wheel used in it). */
+  document.addEventListener('visibilitychange', () => { if (document.hidden) onLeave('hidden'); else onReturn('shown'); });
+  window.addEventListener('pagehide', () => onLeave('pagehide'));
+  window.addEventListener('blur', () => { if (!document.hasFocus()) blurSoon(); });
+  window.addEventListener('focus', () => { blurCancel(); if (away) onReturn('focus'); });
+  const comeBack = (why) => () => { inputAt = performance.now(); blurCancel(); if (away && !document.hidden) onReturn(why); };
+  document.addEventListener('pointermove', comeBack('pointer'), { passive: true });
+  document.addEventListener('pointerdown', comeBack('pointer'), true);
+  document.addEventListener('keydown', comeBack('key'), true);
+  document.addEventListener('wheel', comeBack('wheel'), { passive: true, capture: true });
+
+  /* ------------------------------------------------------------------ live follow */
+  /* The plugin streams the printer's status ({state, layer, total, percent}); core.js turns it into a
+     window of playback time and the clock stays inside it: free-running while the printer prints,
+     waiting at the end of the printer's layer, frozen while it is paused or silent. Anything the user
+     does to the transport (play, step, scrub, jump) switches Live off. */
+  const COAST_CHAIN_S = 1800;       // away again before the printer has reported since the last return: the clock goes on from where it was put, for up to this many seconds in all
+  const live = { on: false, link: 'off', st: null, at: 0, win: null, rate: 0, matches: true,
+                 badgeAt: 0, settings: null, dlgOpen: false, wantGo: false, pickKey: '', noMatch: null, misfit: null, searching: null, pickAt: 0, pickStamp: '', repickWant: false, repickN: 0,
+                 trk: C.liveTracker(), trkJob: null, lastState: '', printId: null, idleSeen: false, flushAt: 0, coast: null, coasted: false, coastRate: 0, coastedS: 0, clk: [], clkAt: 0, mult: [], errs: [], evSeen: 0, alarm: null, dismissed: '' };
+  const LIVE_STALE_MS = 9000;                    // the plugin sends something at least every 2 s
+  const liveFresh = (now) => !!live.st && (now || performance.now()) - live.at < LIVE_STALE_MS;
+
+  /* The clock's rate while the printer prints: the printer's own speed (its speed mode, as a percentage of the Standard speed the
+     G-code's times are for), corrected by what everything it reports says about how fast it really goes (the tracker in core.js). */
+  function liveRateNow() { return live.rate * live.trk.k; }
+  /* What the replay-speed card shows besides the tracker's own numbers: the replay's speed multiplier over the last ten minutes, and how far the replay
+     was from the printer each time the layer or percent moved on (the printer was at a known place then; the clock's history says where the replay was). */
+  const MON_KEEP_S = 600;
+  function liveTrackerReset() { learnFlush('tracker reset'); if (dbg.on) dbgWrite({ k: 'ev', t: dbgT(), what: 'tracker reset' }); const diag = live.trk && live.trk.tm && live.trk.tm.diag; live.trk = C.liveTracker(); if (diag) live.trk.tm.diag = diag; live.lastState = ''; live.flushAt = performance.now(); live.clk = []; live.mult = []; live.errs = []; live.evSeen = 0; }
+  function liveMonitorNote(st) {
+    const wall = live.at / 1000, ev = live.trk.event;
+    if (ev.seq !== live.evSeen) {
+      live.evSeen = ev.seq;
+      const e = C.replayError(live.clk, ev.w, ev.p, live.rate * live.trk.k);
+      if (e !== null) {
+        live.errs.push({ at: wall, err: e }); if (live.errs.length > 60) live.errs.shift();
+        if (dbg.on) { dbg.errs++; dbgWrite({ k: 'err', t: dbgT(), w: dbgR(ev.w - dbg.base), p: dbgR(ev.p), err: dbgR(e), seq: ev.seq }); }
+      }
+    }
+    if (st.state === 'running' && live.rate > 0) {
+      live.mult.push({ w: wall, v: live.rate * live.trk.k, nom: live.rate });
+      let drop = 0; while (drop < live.mult.length - 1 && live.mult[drop].w < wall - MON_KEEP_S) drop++;
+      if (drop) live.mult.splice(0, drop);
+    }
+  }
+  /* ---- debug recording (Options \u2192 Record Live debug data) -------------------------------------------------------------------------
+     Writes down what the live clock works from and what it does, so that a print where it went wrong can be sent for study with its G-code:
+     the reports of the printer with the moment each arrived (and, from the plugin, what each message from the printer held and when), the clock
+     about twice a second, what the tracker believed after each report, how far off the replay was at each layer or percent change, and when the
+     tab was away. One JSON record to a line, kept in memory; Save writes them as one file (compressed when the web view can). It only writes
+     when a report arrives or the view draws a frame, so nothing runs while the tab is not in view. */
+  const DBG_MAX = 40e6;                                   // characters kept: about fifteen hours of printing
+  const dbg = { on: false, lines: [], size: 0, base: 0, reps: 0, clocks: 0, errs: 0, lastClk: -1, dirty: false, capped: false, saved: '', max: DBG_MAX,
+                raw: null, finishFor: '', pendingFinish: false, busy: false };
+  const dbgR = (v) => Math.round(v * 1000) / 1000;
+  const dbgR6 = (v) => Math.round(v * 1e6) / 1e6;                // the moment a report arrived: the tracker works from differences of these, so they are kept to the microsecond
+  const dbgT = () => dbgR(performance.now() / 1000 - dbg.base);
+  function dbgWrite(rec) {
+    if (!dbg.on) return;
+    const text = JSON.stringify(rec);
+    if (dbg.size + text.length + 1 > dbg.max) {
+      dbg.on = false; dbg.capped = true;
+      if (live.on) send({ cmd: 'live_debug', on: false });
+      toast('The debug recording reached its size limit and stopped. Save it (Options \u2192 Record Live debug data).', true);
+      dbgRender(); return;
+    }
+    dbg.size += text.length + 1; dbg.lines.push(text); dbg.dirty = true;
+  }
+  function dbgJob() {
+    const fp = C.jobFingerprint(job);
+    dbgWrite(Object.assign({ k: 'job', t: dbgT(), name: $('fileName').textContent, cid: R.cid || '', timing: prefs.timing,
+                             textLen: gcodeText ? gcodeText.length : 0, textHash: gcodeText ? C.fnvHash(gcodeText) : '', learned: job.learned ? { key: job.learned.key, prints: job.learned.prints, total: Math.round(job.total * 10) / 10, base: Math.round(job.learned.baseTotal * 10) / 10 } : null }, fp));
+  }
+  async function dbgStart() {
+    if (dbg.lines.length && dbg.dirty) await dbgSave(true);        // a new recording never throws away one that was not saved
+    dbg.lines = []; dbg.size = 0; dbg.reps = dbg.clocks = dbg.errs = 0; dbg.lastClk = -1; dbg.dirty = false; dbg.capped = false; dbg.saved = '';
+    dbg.finishFor = ''; dbg.pendingFinish = false; dbg.raw = null;
+    dbg.base = performance.now() / 1000; dbg.on = true;
+    dbgWrite({ k: 'hdr', format: 'rgp-live-debug', v: 1, build: $('verText').textContent, ua: navigator.userAgent, epoch: Date.now(), at: new Date().toString(),
+               timing: prefs.timing, flags: prefs.flags || {}, live: { on: live.on, link: live.link } });
+    if (job) dbgJob();
+    if (live.on) {
+      send({ cmd: 'live_debug', on: true });
+      liveTrackerReset(); live.trkJob = job; if (live.st) liveRecompute();      // the tracker starts again with the recording, so that the log holds everything it was told
+    }
+    dbgRender(); renderLiveBadge();
+  }
+  function dbgStop() {
+    if (!dbg.on) return;
+    dbgWrite({ k: 'ev', t: dbgT(), what: 'recording stopped' });
+    dbg.on = false;
+    if (live.on) send({ cmd: 'live_debug', on: false });
+    dbgRender(); renderLiveBadge();
+  }
+  function dbgRep(observed) {
+    const raw = dbg.raw; dbg.raw = null;
+    if (!dbg.on || !live.st) return;
+    dbg.reps++;
+    const trk = live.trk, ln = trk.line, st = Object.assign({}, live.st); delete st.cmd;
+    dbgWrite({ k: 'rep', w: dbgR6(live.at / 1000 - dbg.base), t: dbgT(), e: Date.now(), obs: observed, st, raw: raw && raw.length ? raw : undefined,
+               win: live.win ? [dbgR(live.win.lo), dbgR(live.win.hi)] : null, rate: live.rate, ok: live.matches, c: dbgR(simT),
+               trk: { k: Math.round(trk.k * 1e6) / 1e6, n: trk.anchors.length, made: trk.anchorsMade, cad: dbgR(trk.cadence), ev: trk.event.seq,
+                      ln: { seen: ln.seen, n: ln.n, trusted: ln.trusted, lead: dbgR(ln.lead), used: ln.used, good: ln.good, bad: ln.bad, why: ln.why } } });
+    const done = st.state === 'finished' || st.state === 'failed', key = (st.task || '') + '|' + (st.job || '');
+    if (done && dbg.reps >= 20 && dbg.finishFor !== key) { dbg.finishFor = key; setTimeout(dbgFinish, 4000); }      // the print is over: save, once, after the last reports
+  }
+  async function dbgFinish() {
+    if (!dbg.on) return;
+    if (away) { dbg.pendingFinish = true; return; }                  // not in view: nothing runs; it is saved when the tab is back
+    dbg.pendingFinish = false;
+    if (await dbgSave(true)) dbgStop();
+  }
+  function dbgRender() {
+    $('dbgChk').checked = dbg.on;
+    const has = dbg.lines.length > 0;
+    $('dbgText').textContent = !has ? 'Not recording.' : (dbg.on ? 'Recording: ' : dbg.capped ? 'Stopped at the size limit: ' : 'Stopped: ') + dbg.reps + ' reports, ' + dbg.clocks +
+      ' clock samples, ' + (dbg.size / 1e6).toFixed(1) + ' MB' + (dbg.saved ? ' \u00b7 ' + dbg.saved : dbg.dirty ? ' \u00b7 not saved yet' : '');
+    $('dbgSave').hidden = !has;
+    $('rRec').style.visibility = dbg.on ? 'visible' : 'hidden';
+  }
+  async function dbgSave(auto) {
+    const lines = dbg.lines, n = lines.length;
+    if (!n || dbg.busy) return false;
+    dbg.busy = true;
+    try {
+      if (host) { askReport(); for (let i = 0; i < 20 && rep.plugin == null; i++) await new Promise((r) => setTimeout(r, 100)); }       // the plugin's side of the problem report goes in too
+      const tail = { k: 'end', t: dbgT(), reps: dbg.reps, clocks: dbg.clocks, errs: dbg.errs, capped: dbg.capped, report: reportText() };
+      const parts = lines.slice(0, n).map((l) => l + '\n'); parts.push(JSON.stringify(tail) + '\n');
+      let blob = new Blob(parts, { type: 'application/x-ndjson' });
+      const d = new Date(), pad = (v) => String(v).padStart(2, '0');
+      const label = ($('fileName').textContent || 'print').replace(/\.(gcode|3mf)$/i, '').replace(/[^A-Za-z0-9._-]+/g, '_').slice(0, 40) || 'print';
+      let name = 'rgp-debug-' + label + '-' + d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate()) + '-' + pad(d.getHours()) + pad(d.getMinutes()) + pad(d.getSeconds()) + '.jsonl';
+      if (typeof CompressionStream === 'function') {
+        try { blob = await new Response(blob.stream().pipeThrough(new CompressionStream('gzip'))).blob(); name += '.gz'; } catch (e) { /* saved as it is */ }
+      }
+      const where = await deliver(blob, name, null, typeof prefs.dbgDir === 'string' ? prefs.dbgDir.trim() : '');       // the folder chosen in Options (the plugin falls back to its exports folder if it cannot use it)
+      if (dbg.lines === lines) { dbg.saved = where; dbg.dirty = lines.length > n; }
+      toast((auto ? 'Debug recording saved. ' : '') + where);
+      dbgRender();
+      return true;
+    } catch (err) {
+      toast('Could not save the debug recording: ' + (err && err.message || err), true);
+      return false;
+    } finally { dbg.busy = false; }
+  }
+  function liveRecompute() {
+    live.win = null; live.rate = 0;
+    let observed = false;
+    liveModeCheck();
+    if (job && live.st && live.st.state !== 'unknown') {
+      const r = C.liveWindow(job, live.st);
+      live.win = r.win; live.rate = r.rate; live.matches = r.matches;
+      if (live.coasted && live.win) { live.coasted = false; live.coastRate = 0; live.coastedS = 0; simT = Math.min(live.win.hi, Math.max(live.win.lo, simT)); updateScene(true); }       // the first report after the clock was moved on: the printer is in this window, not past it
+      // learn from the report, once: where the printer is, how fast it really goes, whether its line number can be trusted. Only stretches in
+      // which it printed normally teach anything, and another file starts from nothing (another speed mode is dealt with by the tracker)
+      if (live.trkJob !== job) { live.trkJob = job; liveTrackerReset(); }
+      const st = live.st, steady = st.state === 'running' && [-1, 0, 255].includes(st.stage) && live.matches;
+      C.liveObserve(live.trk, job, st, live.win, live.at / 1000, C.liveSpeed(st, job), steady);
+      observed = true;
+      livePrintCheck(st);
+      liveLearnCheck(st);
+      liveLearningSay();
+      liveMonitorNote(st);
+    }
+    dbgRep(observed);
+    renderLiveBadge();
+  }
+  function liveText() {
+    const st = live.st;
+    if (live.link === 'permission') return { text: 'Live · waiting for your answer to OrcaSlicer\u2019s permission prompt (choose Yes)', cls: 'warn' };
+    if (live.link === 'connecting' || !st) return { text: 'Live · connecting…', cls: '' };
+    if (live.link === 'offline') return { text: 'Live · printer unreachable, retrying', cls: 'bad' };
+    if (!liveFresh()) return { text: 'Live · no data from the printer', cls: 'bad' };
+    const where = (st.layer >= 1 ? 'layer ' + st.layer + (st.total > 0 ? ' / ' + st.total : '') : '') +
+                  (st.percent >= 0 ? (st.layer >= 1 ? ' · ' : '') + st.percent + '%' : '');
+    const word = { running: where, paused: 'paused' + (where ? ' · ' + where : ''), prepare: 'preparing', finished: 'print finished',
+                   idle: 'printer idle', failed: 'print stopped', unknown: 'waiting for status' }[st.state] || '';
+    let text = 'Live' + (word ? ' · ' + word : ''), cls = '';
+    if (dbg.on) text += ' · REC';
+    if (st.state === 'running' && st.speed_pct > 0 && live.rate > 0) text += ' \u00b7 ' + (st.speed_name || 'speed') + ' \u00d7' + liveRateNow().toFixed(2);
+    if (live.alarm) { text += ' \u00b7 ERROR' + (live.alarm.codes[0] ? ' ' + live.alarm.codes[0] : ''); cls = 'bad'; }
+    if (job && !live.matches) {
+      cls = live.alarm ? 'bad' : 'warn';
+      if (live.searching) {
+        cls = live.alarm ? 'bad' : '';
+        text += ' \u00b7 looking for the printer\u2019s print' + (st.total > 0 ? ' (' + st.total + ' layers)' : '') + ' in its plate file and on the printer\u2026';
+        return { text, cls };
+      }
+      text += live.noMatch
+        ? ' \u00b7 no saved slice is the printer\u2019s job' + (st.job ? ' \u2018' + st.job + '\u2019' : '') + ' (' + st.total + ' layers): open the file you sent'
+        : ' \u00b7 the loaded G-code has ' + C.layerCount(job) + ' layers, the printer ' + st.total + ': load the slice that is printing';
+    } else if (job && live.misfit && live.misfit.stamp === loadedStamp) {
+      cls = live.alarm ? 'bad' : 'warn';
+      text += ' \u00b7 its time does not fit the printer\u2019s' + (st.percent >= 0 && st.remaining_min >= 0 ? ' (' + st.percent + '%, ' + Math.round(st.remaining_min) + ' min left)' : '')
+        + ': this may not be the print that is running';
+    }
+    return { text, cls };
+  }
+  /* The printer's own status, in a card at the top right of the view beside the view buttons (while Live is on and the
+     printer is talking): what it is doing, the nozzle and bed temperatures against their targets, and the fans. Its place
+     and size are fixed in the page's CSS, so nothing about the layer details can move or resize it. It is hidden when the
+     data is old, so it never shows numbers that are no longer true. */
+  function fmtTemp(v, target) {
+    if (typeof v !== 'number') return '\u2013';
+    return Math.round(v) + (typeof target === 'number' && target > 0 ? ' / ' + Math.round(target) : '') + ' \u00b0C';
+  }
+  /* The "Replay speed" part of the card: the printer's speed mode, what the tracker has learned on top of it, the multiple of real time the
+     replay is running at, how far it was from the printer the last few times the printer crossed a known place, and a trace of the multiple
+     over the last ten minutes. Like the rest of the card it only writes text and the trace's points: nothing here moves or resizes anything. */
+  const SPARK_W = 216, SPARK_H = 30;
+  function renderReplay(st) {
+    const trk = live.trk, k = trk.k, ln = trk.line, run = st.state === 'running' && live.rate > 0, has = st.speed_pct > 0;
+    const setv = (id, text, tip, cls) => { const e = $(id); e.textContent = text; e.title = tip || ''; e.classList.toggle('heat', cls === 'heat'); e.classList.toggle('warn', cls === 'warn'); };
+    setv('rMode', has ? '\u00d7' + (st.speed_pct / 100).toFixed(2) + ' ' + (st.speed_name || '') : 'not reported',
+         has ? 'The printer\u2019s speed mode' + (st.speed_name ? ' (' + st.speed_name + ')' : '') + ': ' + st.speed_pct + '% of the speed the G-code\u2019s times were made for' : 'The printer does not report its speed mode, so the replay starts from \u00d71');
+    const learned = trk.anchors.length >= 2;
+    setv('rLearn', '\u00d7' + k.toFixed(3), (learned ? 'Learned from ' + trk.anchors.length + ' places the printer was seen crossing (' + trk.anchorsMade + ' so far)' : 'Nothing learned yet: needs a few layer or percent changes while the printer prints normally') +
+         '\nThe printer really moves \u00d7' + k.toFixed(3) + ' as fast as its speed mode says. \u00d71 means the mode\u2019s speed is right.', Math.abs(k - 1) > 0.02 ? 'heat' : '');
+    setv('rEff', run ? '\u00d7' + liveRateNow().toFixed(3) : st.state === 'paused' ? 'paused' : '\u2013',
+         'The multiple of real time the replay clock runs at: the speed mode times what was learned' + (run ? ' (\u00d7' + live.rate.toFixed(2) + ' \u00d7 ' + k.toFixed(3) + ')' : ''));
+    const er = C.liveErrors(live.errs, 10);
+    const sg = (v) => (v > 0 ? '+' : v < 0 ? '\u2212' : '') + Math.abs(v).toFixed(1);
+    setv('rErr', er ? sg(er.last) + ' s \u00b7 rms ' + er.rms.toFixed(1) : '\u2013',
+         er ? 'How far the replay was from the printer when the printer last crossed a layer or percent boundary: ' + sg(er.last) + ' s (negative: the replay was behind; positive: it was ahead and waited for the printer).\nOver the last ' + er.n + ': mean ' + sg(er.mean) + ' s, rms ' + er.rms.toFixed(1) + ' s.'
+            : 'Appears after the printer next crosses a layer or percent boundary while printing normally: the replay\u2019s distance from the printer at that moment',
+         er && er.rms > 5 ? 'warn' : '');
+    const noLine = !(st.line > 0);                       // the latest report has none (the printer does not send it, or has stopped)
+    setv('rLine', noLine ? 'not reported' : ln.trusted ? 'trusted \u00b7 ' + (ln.lead >= 0 ? '+' : '\u2212') + Math.abs(ln.lead).toFixed(1) + ' s' : 'not trusted',
+         noLine ? 'The printer does not send the G-code line it is on' : ln.trusted ? 'The printer\u2019s G-code line number follows this file; it leads the printer\u2019s position by about ' + ln.lead.toFixed(1) + ' s (allowed for)' :
+         'The printer sends a G-code line number, but it does not follow this file closely enough to steer by' + (ln.why ? ' (' + ln.why + ')' : ''));
+    // the trace: the multiple the clock ran at, the newest at the right edge; the dashed line is the speed mode's own
+    const h = live.mult, now = live.at / 1000;
+    let pts = '', base = SPARK_H / 2;
+    if (h.length >= 2) {
+      const span = Math.max(60, Math.min(MON_KEEP_S, now - h[0].w)), nom = live.rate || h[h.length - 1].nom;
+      let lo = nom, hi = nom;
+      for (const q of h) { if (q.v < lo) lo = q.v; if (q.v > hi) hi = q.v; if (q.nom < lo) lo = q.nom; if (q.nom > hi) hi = q.nom; }
+      const mid = (lo + hi) / 2, half = Math.max((hi - lo) / 2, 0.06 * mid);          // never zoomed in further than \u00b16%: noise would look like drift
+      const yOf = (v) => (3 + (SPARK_H - 6) * (1 - (v - (mid - half)) / (2 * half))).toFixed(1);
+      const step = Math.max(1, Math.floor(h.length / 240)), out = [], at = (i) => (SPARK_W * (1 - (now - h[i].w) / span)).toFixed(1) + ',' + yOf(h[i].v);
+      for (let i = 0; i < h.length - 1; i += step) out.push(at(i));
+      out.push(at(h.length - 1));                          // the newest report is always the point at the right edge
+      pts = out.join(' '); base = +yOf(nom);
+      $('rSpark').setAttribute('aria-label', 'Replay speed multiplier over the last ' + Math.round(span / 60 * 10) / 10 + ' minutes, from \u00d7' + (mid - half).toFixed(2) + ' to \u00d7' + (mid + half).toFixed(2));
+      $('rSparkT').textContent = 'The replay\u2019s speed multiplier over the last ' + (span >= 90 ? Math.round(span / 60) + ' minutes' : Math.round(span) + ' seconds') + ', from \u00d7' + (mid - half).toFixed(2) + ' (bottom) to \u00d7' + (mid + half).toFixed(2) + ' (top); the dashed line is the speed mode\u2019s own, \u00d7' + nom.toFixed(2);
+    } else {
+      $('rSparkT').textContent = 'The replay\u2019s speed multiplier over the last ten minutes appears here once the printer is printing';
+    }
+    $('rPoly').setAttribute('points', pts);
+    $('rBase').setAttribute('y1', base.toFixed(1)); $('rBase').setAttribute('y2', base.toFixed(1));
+  }
+  function renderPrinter() {
+    const el = $('prn'), st = live.st;
+    if (!(live.on && live.link === 'online' && st && liveFresh() && prefs.printerCard !== false)) { el.hidden = true; return; }
+    el.hidden = false;                       // its place and size are fixed in the page's CSS: nothing here moves or resizes it
+    const stage = st.stage_text || '';
+    const word = { running: stage || 'Printing', prepare: stage ? 'Preparing \u00b7 ' + stage : 'Preparing', finished: 'Finished', idle: 'Idle',
+                   failed: 'Print stopped', unknown: 'Waiting for status',
+                   paused: /paused/i.test(stage) ? stage : 'Paused' + (stage ? ' \u00b7 ' + stage : '') }[st.state] || '';
+    const bad = st.error > 0;
+    const text = word + (bad ? ' \u00b7 error 0x' + (st.error >>> 0).toString(16).toUpperCase() : '');
+    $('pState').textContent = text; $('pState').title = text;          // a long status is cut to the card's width; the tooltip has all of it
+    $('pState').classList.toggle('warn', bad);
+    $('pBed').textContent = fmtTemp(st.bed, st.bed_target);
+    const heating = (v, t) => typeof v === 'number' && typeof t === 'number' && t > 0 && Math.abs(v - t) > 5;     // still warming up or cooling
+    // the nozzles: a two-nozzle printer's left and right, the one printing in bold; one nozzle: its temperature, and a dash on the second row
+    const two = st.nozzles && typeof st.nozzles === 'object';
+    const noz = (id, label, v, active, tip) => {
+      const t = v && typeof v[0] === 'number' ? v : null;
+      $(id + 'L').textContent = label; $(id + 'L').classList.toggle('act', !!active);
+      $(id).textContent = t ? fmtTemp(t[0], t[1]) : '\u2013'; $(id).classList.toggle('heat', !!t && heating(t[0], t[1]));
+      $(id).title = $(id + 'L').title = tip;
+    };
+    if (two) {
+      const act = st.nozzle_active || '';
+      noz('pNozzle', 'Left nozzle', st.nozzles.left, act === 'left', 'Left nozzle' + (act === 'left' ? ': printing' : act ? ': idle' : ''));
+      noz('pNozzle2', 'Right nozzle', st.nozzles.right, act === 'right', 'Right nozzle' + (act === 'right' ? ': printing' : act ? ': idle' : ''));
+    } else {
+      noz('pNozzle', 'Nozzle', [st.nozzle, st.nozzle_target], false, 'Nozzle');
+      noz('pNozzle2', 'Right nozzle', null, false, 'This printer has one nozzle');
+    }
+    $('pBed').classList.toggle('heat', heating(st.bed, st.bed_target));
+    // the chamber: a dash for a printer without a sensor (A1, P1); the row is there for every printer, so the card keeps its shape
+    const ch = typeof st.chamber === 'number';
+    $('pChamber').textContent = fmtTemp(st.chamber, st.chamber_target);
+    $('pChamber').title = ch ? 'Chamber: ' + Math.round(st.chamber) + ' \u00b0C' + (st.chamber_target > 0 ? ', heating to ' + Math.round(st.chamber_target) + ' \u00b0C' : '') : 'This printer reports no chamber temperature';
+    $('pChamber').classList.toggle('heat', ch && heating(st.chamber, st.chamber_target));
+    // a row for each fan; the tooltip has the number the printer actually sent (it counts in 16 steps), to check a reading against the printer
+    // the same three rows for every printer (the card never changes shape); a fan the model does not have shows a dash and says so
+    const absent = new Set(st.fans_absent || []);
+    const fan = (id, key, v, raw, what) => {
+      const gone = absent.has(key), ok = !gone && typeof v === 'number';
+      $(id).textContent = ok ? v + '%' : '\u2013';
+      $(id).title = gone ? 'This printer has no ' + what.toLowerCase() : ok ? what + ': ' + v + '%' + (raw != null ? ' (the printer sent ' + raw + ' of 15)' : '') : '';
+    };
+    // the names the printer's own screen gives them (the X2D's change with its air duct mode: heating or cooling)
+    const L = st.fan_labels || {}, mode = L.mode ? ' (' + L.mode + ' mode)' : '';
+    const name = (id, key, dflt) => { const t = L[key] || dflt; $(id + 'L').textContent = t; $(id + 'L').title = t + mode; return t + mode; };
+    fan('pFanPart', 'part', st.fan_part, st.fan_part_raw, name('pFanPart', 'part', 'Part fan'));
+    fan('pFanAux', 'aux', st.fan_aux, st.fan_aux_raw, name('pFanAux', 'aux', 'Aux fan'));
+    fan('pFanChamber', 'chamber', st.fan_chamber, st.fan_chamber_raw, name('pFanChamber', 'chamber', 'Chamber fan'));
+    // a second aux fan (the X2D's right one): a dash for a printer that reports none (the row is there for every printer: the card keeps its shape)
+    if (typeof st.fan_right !== 'number' && !/^Right/.test(L.right || '')) absent.add('right');
+    fan('pFanRight', 'right', st.fan_right, null, name('pFanRight', 'right', '2nd aux fan'));
+    renderReplay(st);
+  }
+  /* The big error overlay. It stays up while the printer reports the error; Dismiss hides it for that error only (the badge keeps saying
+     ERROR), and a different error brings it back. It is only drawn while Live is on and the status is fresh. */
+  function renderAlarm() {
+    const el = $('alarm');
+    const a = live.on && live.link === 'online' && live.st && liveFresh() ? C.liveAlarm(live.st) : null;
+    live.alarm = a;
+    if (!a) { live.dismissed = ''; el.hidden = true; return; }
+    if (a.key === live.dismissed) { el.hidden = true; return; }
+    el.hidden = false; el.classList.toggle('stopped', a.stopped);
+    $('aHead').textContent = a.title;
+    $('aLines').textContent = a.lines.join('\n');
+    $('aCodes').textContent = a.codes.join('\n');
+    $('aCodes').hidden = !a.codes.length;
+  }
+  $('aDismiss').addEventListener('click', () => { if (live.alarm) live.dismissed = live.alarm.key; renderAlarm(); renderLiveBadge(); });
+  function renderLiveBadge() {
+    renderAlarm();
+    renderPrinter();
+    const b = $('liveBadge');
+    if (!live.on) { b.hidden = true; return; }
+    const t = liveText();
+    b.hidden = false; b.className = 'badge ' + t.cls; b.textContent = t.text;
+    const notes = C.liveNotices(live.st);
+    b.title = (live.st && live.st.job ? 'Printer job: ' + live.st.job + '\n' : '') + (notes.length ? 'Printer messages (not errors: the print goes on): ' + notes.join(', ') + '\n' : '') + (live.st ? C.trackInfo(live.trk) : '') + (dbg.on ? '\nRecording debug data: ' + dbg.reps + ' reports, ' + (dbg.size / 1e6).toFixed(1) + ' MB' : '');
+    dbgRender();
+  }
+  function liveSet(on) {
+    if (on === live.on) return;
+    if (on && !job) { toast('Load the G-code that is printing first (Latest slice).', true); return; }
+    live.on = on; live.link = on ? 'connecting' : 'off'; live.st = null; live.win = null; live.coasted = false; live.coastRate = 0; live.coastedS = 0; live.at = performance.now();
+    live.pickKey = ''; live.noMatch = null; live.misfit = null; live.searching = null; live.repickWant = false; live.repickN = 0;
+    if (dbg.on) dbgWrite({ k: 'live', t: dbgT(), on: on });
+    liveTrackerReset(); live.trkJob = job; live.alarm = null; live.dismissed = '';
+    if (!on) retimeJob();
+    $('liveBtn').classList.toggle('on', on);
+    if (on) { setPlaying(false, 'Live was switched on'); lastFrame = performance.now(); }
+    send(on ? { cmd: 'live_start', debug: dbg.on } : { cmd: 'live_stop' });
+    live.learnSaid = undefined; liveLearningSay();
+    renderLiveBadge();
+  }
+  function liveFrame(now) {
+    const dt = Math.min(0.25, (now - lastFrame) / 1000); lastFrame = now;
+    const t0 = simT;
+    if (live.win) simT = C.liveClock(live.trk, simT, dt, performance.now() / 1000, live.win, live.link === 'online' && liveFresh(now) ? liveRateNow() : 0);     // the same clock the reports are stamped with
+    const wallNow = performance.now() / 1000;
+    if (live.win && wallNow - live.clkAt >= 0.1) { live.clkAt = wallNow; live.clk.push([wallNow, simT]); if (live.clk.length > 1300) live.clk.splice(0, live.clk.length - 1200); }
+    if (dbg.on && live.win && wallNow - dbg.lastClk >= 0.5) {
+      dbg.lastClk = wallNow; dbg.clocks++;
+      dbgWrite({ k: 'c', t: dbgR(wallNow - dbg.base), c: dbgR(simT), lo: dbgR(live.win.lo), hi: dbgR(live.win.hi), r: Math.round(liveRateNow() * 1e4) / 1e4 });
+    }
+    if (simT !== t0) updateScene(Math.abs(simT - t0) > 3);
+    if (now - hudTimer > 90) { hudTimer = now; updateHud(); }
+    if (now - live.badgeAt > 1000) { live.badgeAt = now; renderLiveBadge(); }   // "no data" appears with time, not with a message
+  }
+  /* The G-code on screen has to be the one the printer is printing, not whatever was sliced last (another project may
+     have been sliced since). When the printer's job changes, the plugin looks through the saved slices for the one
+     with the printer's layer count (then name, then "was sent", then newest) and sends it. */
+  function liveMaybePick() {
+    const st = live.st;
+    if (!live.on || !st || !host) return;
+    if (!['running', 'paused', 'prepare', 'finished'].includes(st.state)) return;
+    if (!(st.total > 0) && !st.job) return;
+    const key = (st.job || '') + '|' + (st.file || '') + '|' + (st.total > 0 ? st.total : 0) + '|' + (st.task || '');
+    /* Several saved slices can have the printer's layer count (the plates of one project often do). The printer's percent and minutes
+       left tell them apart, but not at the very start, when it has not reported them yet: look once more when it has (at most 3 times,
+       and only while the tab still shows what the last look chose). */
+    const again = key === live.pickKey && live.repickWant && live.repickN < 3 && st.state === 'running' && st.percent >= 1 && st.remaining_min >= 0
+      && loadedStamp === live.pickStamp && performance.now() - live.pickAt > 20000;
+    if (key === live.pickKey && !again) return;
+    if (again) live.repickN++; else live.repickN = 0;
+    live.pickKey = key; live.pickAt = performance.now();
+    send({ cmd: 'live_pick', job: st.job || '', file: st.file || '', state: st.state || '', total: st.total > 0 ? st.total : 0, have: loadedStamp || '',
+           pct: st.percent >= 0 ? st.percent : -1, remain: st.remaining_min >= 0 ? st.remaining_min : -1, speed: st.speed_pct > 0 ? st.speed_pct / 100 : 0 });
+  }
+  /* A print was just sent (or started) from OrcaSlicer: the preview is that slice, whatever was on screen before and whether or not
+     it looks like the same model (the same project sliced again with other settings is a different G-code). */
+  function onPrintSent(msg, later) {
+    if (!host || !msg.id) return;
+    if (prefs.shadow && !later) send({ cmd: 'save_model', id: msg.id });     // its model is kept with it, whatever is opened in OrcaSlicer afterwards
+    if (away) { pendingSent = msg; return; }                                  // shown when the tab is back: nothing is loaded in the background
+    /* with two printers busy, a print sent to the one the tab does not follow is not shown: it is that printer's (OrcaSlicer says which
+       printer a print went to by its serial number) */
+    const s = live.settings || {}, dev = String(msg.dev || '').trim().toUpperCase(), mine = String(s.serial || '').trim().toUpperCase();
+    if (dev && mine && dev !== mine) {
+      const other = (Array.isArray(s.printers) ? s.printers : []).find((p) => String(p.serial || '').trim().toUpperCase() === dev);
+      toast('Print sent to ' + (other ? other.name : 'another printer') + ': the tab follows ' + printerName() + (other ? '. Pick ' + other.name + ' next to Live to watch it.' : '.'));
+      return;
+    }
+    live.pickKey = '';                                                         // (Live looks again at what the printer it follows is printing)
+    if (job && R.cid === msg.id) toast('Print sent: this is the slice on screen');
+    else {
+      toast('Print sent: showing ' + (msg.name || 'its slice') + (msg.when ? ' (sliced ' + msg.when + ')' : ''));
+      send({ cmd: 'load_capture', id: msg.id, quiet: true });
+    }
+  }
+  function onLivePick(msg) {
+    if (!live.on) return;
+    if (msg.searching) { live.searching = msg; renderLiveBadge(); return; }     // still looking: not "no saved slice" yet
+    live.searching = null;
+    live.noMatch = msg.found ? null : msg;
+    live.misfit = msg.found && msg.misfit ? msg : null;                  // the slice has the printer's layer count but not its time: the badge says so
+    live.repickWant = !!(msg.found && ((msg.alike > 1 && !msg.timed) || msg.recheck)); live.pickStamp = msg.found ? msg.stamp : '';
+    if (msg.found && !msg.same) toast('Showing the print that is on your printer: ' + (msg.name || 'sliced G-code'));
+    renderLiveBadge();
+  }
+  function onLiveStatus(msg) {
+    if (!live.on) return;                        // a straggler from a feed that was just switched off
+    live.link = msg.link || 'online'; live.at = performance.now();
+    if (live.link === 'online') {
+      // a print that starts after one that ended is a new print, even with the same name and the same layers: look again
+      const before = live.st && live.st.state;
+      if (['finished', 'idle', 'failed'].includes(before) && ['prepare', 'running'].includes(msg.state)) live.pickKey = '';
+      const raw = msg.dbg; delete msg.dbg;                  // what the plugin's debug recording adds: not part of the status
+      live.st = msg; dbg.raw = raw || null; liveRecompute(); dbg.raw = null; liveMaybePick();
+    } else {
+      if (dbg.on) dbgWrite({ k: 'link', t: dbgT(), link: live.link, detail: msg.detail || '' });
+      renderLiveBadge();
+    }
+  }
+  function onLiveError(msg) {
+    if ($('liveDlg').hidden === false) $('lErr').textContent = msg.message || 'Something went wrong';
+    else toast(msg.message || 'Live: something went wrong', true);
+    if (msg.fatal) liveSet(false);
+  }
+  function onLiveSettings(msg) {
+    const was = live.settings ? printerId() : null;
+    live.settings = msg;
+    renderPrinters();
+    if (was !== null && printerId() !== was) onPrinterChanged(was);
+    else if (was === null) live.pfx = printerId();
+    if (msg.need) { openLiveDialog(pip.on ? 'camera' : 'live'); return; }
+    if (live.dlgOpen && live.wantGo && msg.host && msg.serial && msg.has_code) {
+      const after = live.after;
+      live.wantGo = false; closeLiveDialog();
+      if (after === 'live') liveSet(true);
+      else if (after === 'camera') { if (pip.on) send({ cmd: 'camera_start' }); else pipShow(true); }
+    }
+  }
+  /* ------------------------------------------------------------------ problem report */
+  const rep = { open: false, plugin: null, asked: 0 };
+  const clock = (t) => { const d = new Date(t); return [d.getHours(), d.getMinutes(), d.getSeconds()].map((v) => String(v).padStart(2, '0')).join(':'); };
+  const jsonLine = (v) => { try { return JSON.stringify(v, (k, x) => (typeof x === 'number' ? Math.round(x * 1000) / 1000 : x)); } catch (e) { return String(v); } };
+  function reportText() {
+    const L = [];
+    L.push($('verText').textContent + ' \u00b7 ' + new Date().toString());
+    L.push('web view: ' + navigator.userAgent);
+    L.push('');
+    L.push('== This tab');
+    L.push('debug recording: ' + (dbg.lines.length ? (dbg.on ? 'on' : 'stopped') + ', ' + dbg.reps + ' reports, ' + dbg.clocks + ' clock samples, ' + dbg.errs + ' errors, ' + (dbg.size / 1e6).toFixed(1) + ' MB' + (dbg.capped ? ' (size limit)' : '') + (dbg.saved ? ', ' + dbg.saved : dbg.dirty ? ', not saved' : '') : 'off') + (prefs.dbgDir ? ' · folder set: ' + prefs.dbgDir : ''));
+    L.push('playback stops (not by the transport): ' + (stops.length ? stops.slice(-8).map((x) => clock(x.at) + ' at ' + fmtTime(x.t) + ': ' + x.what).join('; ') : 'none since the tab was opened'));
+    if (live.st) L.push('printer status: state ' + live.st.state + ', layer ' + live.st.layer + ' / ' + live.st.total + ', ' + live.st.percent + '%, ' + live.st.remaining_min + ' min left (as the printer says), stage ' + live.st.stage + ', print_error ' + (live.st.error > 0 ? (live.st.error_text || live.st.error) : 'none') +
+                        ', HMS ' + ((live.st.hms || []).map((h) => h.code + ' (level ' + h.level + ')').join(', ') || 'none') + (live.st.fault ? ', fault: ' + live.st.fault : ''));
+    if (live.settings && Array.isArray(live.settings.printers)) L.push('printer: ' + printerName() + ' (' + printerId() + '), ' + live.settings.printers.length + ' saved; learned timing and the Cam view are kept for each');
+    L.push('in view: ' + (away ? 'NO (away since ' + clock(Date.now() - (performance.now() - awayAt)) + ')' : 'yes') + '; Live ' + (live.on ? 'on (' + live.link + ')' : 'off') + '; camera ' + (pip.on ? 'on' : 'off'));
+    if (pip.on || cs.records) L.push('camera stream: ' + (cs.ctl ? 'reading' : 'not reading') + ', ' + cs.records + ' pictures, ' + (cs.bytes / 1e6).toFixed(1) + ' MB' + (cs.failed ? '; failed: ' + cs.failed + ' (pictures over messages, a few)' : ''));
+    if (pip.on || vid.fed || vid.errors) L.push('camera: ' + ($('pipMsg').textContent ? 'says \u201c' + $('pipMsg').textContent + '\u201d; ' : '') + (vid.fed || vid.errors || vid.unsupported ?
+        'video ' + (vid.codec || '?') + ', WebCodecs ' + (typeof VideoDecoder !== 'undefined' ? 'yes' : 'NO') + ' (secure context ' + window.isSecureContext + '), ' + vid.fed + ' fed, ' + vid.drawn + ' drawn, ' + vid.dropped + ' dropped, ' +
+        vid.errors + ' errors' + (vid.last ? ' (last: ' + vid.last + ')' : '') + ', ' + $('pipVid').width + 'x' + $('pipVid').height : 'pictures'));
+    L.push('background learning: ' + (bgOn() ? 'on' : 'off') + (bgl.mode ? ', replays run ' + (bgl.mode === 'worker' ? 'in a worker' : 'on the page') : '') + '; asked ' + bgl.asked + ' times, last: ' + (bgl.busy ? 'replaying one now' : bgl.last || 'not asked yet') +
+           (bgl.log.length ? bgl.log.map((x) => '\n  ' + x).join('') : ''));
+    L.push('learned timing: ' + (prefs.learn === false ? 'off' : 'on') + (job ? '; this print is timed ' + (job.learned ? 'with the model ' + job.learned.key + ' (' + job.learned.prints + ' prints): ' + fmtLong(job.total) + ', the ' + (job.aligned ? 'slicer' : 'plan') + ' says ' + fmtLong(job.learned.baseTotal) : 'with the ' + (job.aligned ? 'slicer\u2019s' : 'planner\u2019s') + ' times: ' + fmtLong(job.total)) : ''));
+    try {
+      const st = timeStore();
+      for (const k of Object.keys(st.models).sort()) {
+        const e = st.models[k], m = C.tmTheta(st, k);
+        L.push('  ' + k + ': ' + e.prints + ' prints, ' + e.rows + ' stretches, ' + (e.eps.start || 0) + ' starts, ' + (e.eps.change || 0) + ' changes, weight ' + e.n.toFixed(0) + (e.e0 != null ? ', over the recent prints: plan ' + (e.e0 * 100).toFixed(1) + '% off, model ' + (e.e1 * 100).toFixed(1) + '%' : '') +
+               (m ? '; ' + C.TM_NAMES.map((nm, i) => nm + ' ' + (m.theta[i] < 20 && i !== 8 && i !== 9 && i !== 11 ? '\u00d7' : '') + m.theta[i].toFixed(3)).join(', ') : '; not enough yet'));
+      }
+      const tm = live.trk && live.trk.tm; if (tm && (tm.rows.length || tm.eps.length)) L.push('  not yet folded in: ' + tm.rows.length + ' stretches, ' + tm.eps.length + ' start/change timings');
+      const dg = tm && tm.diag;
+      if (dg) {
+        const sg = Object.keys(dg.stages).sort((x, y) => x - y).map((k) => 'stage ' + k + ' \u00d7' + dg.stages[k]).join(', ');
+        L.push('  filament changes since the tab was opened: ' + dg.begun + ' begun (the printer said stage 4), ' + dg.unique + ' known exactly, ' + dg.guessed + ' picked from several, ' + dg.ambiguous + ' could not be told, ' + dg.noPlan + ' not in the plan here; ' +
+               dg.timed + ' timed, ' + dg.short + ' too short, ' + dg.long + ' too long, ' + dg.lost + ' lost. Reports while printing: ' + (sg || 'none'));
+      }
+    } catch (e) { L.push('  (the model could not be read: ' + e.message + ')'); }
+    if (live.on) L.push('live clock: ' + (live.st ? C.trackInfo(live.trk) : 'no status from the printer yet') + (live.st && live.st.line > 0 ? '; printer line ' + live.st.line : '') + (live.win ? '; window ' + live.win.lo.toFixed(1) + '..' + live.win.hi.toFixed(1) + ' s, clock ' + simT.toFixed(1) + ' s' : ''));
+    if (live.on && live.st) {
+      const st = live.st, k = live.trk.k, er = C.liveErrors(live.errs, 10), sg = (v) => (v > 0 ? '+' : '') + v.toFixed(1), h = live.mult;
+      let mm = '';
+      if (h.length) { let lo = Infinity, hi = -Infinity; for (const q of h) { lo = Math.min(lo, q.v); hi = Math.max(hi, q.v); } mm = '; multiplier over the last ' + Math.max(1, Math.round((live.at / 1000 - h[0].w) / 60)) + ' min: x' + lo.toFixed(3) + '..x' + hi.toFixed(3) + ' in ' + h.length + ' reports'; }
+      L.push('replay speed: ' + (st.speed_pct > 0 ? 'mode x' + (st.speed_pct / 100).toFixed(2) + (st.speed_name ? ' (' + st.speed_name + ')' : '') : 'mode not reported') + ', learned x' + k.toFixed(3) + ', ' +
+             (st.state === 'running' && live.rate > 0 ? 'running at x' + liveRateNow().toFixed(3) : 'not running') + mm +
+             (er ? '; distance from the printer at the last ' + er.n + ' layer/percent changes (s; - behind, + ahead): ' + live.errs.slice(-10).map((q) => sg(q.err)).join(', ') + '; rms ' + er.rms.toFixed(1) : '; no layer or percent change measured yet'));
+    }
+    L.push(job ? 'print on screen: ' + ($('fileName').textContent || '?') + ', ' + job.layers.length + ' layers, bed ' + (job.bed.x1 - job.bed.x0) + ' x ' + (job.bed.y1 - job.bed.y0) +
+                 ', slice id ' + (R.cid || 'none (not a saved slice)') + (loadedStamp ? ', stamp ' + loadedStamp : '') : 'print on screen: nothing');
+    L.push('anti-aliasing: ' + aaMode() + '; soften ' + softenMode() + '; screen multisampling ' + AA.samples + ' (requested ' + AA.attrAA + ', up to ' + AA.maxSamples + '); ' +
+           (AA.webgl2 ? 'WebGL 2' : 'WebGL 1') + '; target ' + AA.w + 'x' + AA.h + ' at ' + AA.scale + 'x; refine ' + AA.refined + '/' + AA_REFINE + '; accumulation ' + (AA.acc ? (AA.accHalf ? 'half float' : '8 bit') : 'none'));
+    L.push('printed layers under "Layer only" (with the shadow): ' + ({ ghost: 'ghosted lines', colour: 'lines in colour', mesh: 'the model' }[pastLook()]) + (job && prefs.layerOnly && prefs.shadow ? (pastWanted() ? ', ' + R.pastShown + ' of ' + R.shell.count + ' shell segments shown' : ', not used here (' + (pastLook() === 'mesh' ? 'the model is chosen' : 'no shell lines in this print') + ')') : ''));
+    L.push('supports under "Layer only" (with the shadow): ' + (job && prefs.layerOnly && prefs.shadow ? (pastSupWanted() ? R.pastSupShown + ' of ' + R.sup.count + ' support segments shown, ' + (pastLook() === 'colour' ? 'in colour' : 'see-through') : 'none in this print') : 'not used here') +
+           '; still to come, see-through in the shadow: ' + (job && prefs.shadow ? (aheadWanted() ? R.aheadShown + ' of ' + R.sup.count + ' support segments' : 'none in this print') : 'off (no shadow)'));
+    L.push('large timer: ' + (prefs.timeShow === 'remaining' ? 'time left' : 'time passed') + '; saved view: ' + (savedView() ? 'yes (' + (startView() === 'custom' ? 'new prints open in it' : 'new prints open in the isometric view') + ')' : 'none') + (pipShiftW.lengthSq() > 0 ? '; the print was moved over for the camera picture' : ''));
+    L.push('model shadow: option ' + (prefs.shadow ? 'on' : 'off') + ', state ' + (R.modelState || 'not asked') + (R.shadowTotal ? ', ' + R.shadowTotal + ' triangles drawn' : ''));
+    if (R.modelAsk) L.push('what the plugin was asked for: ' + jsonLine(R.modelAsk) + (R.modelAlts ? ' and ' + R.modelAlts + ' other size(s), the shell without its separate pieces' : ''));
+    if (job && R.segMove) {
+      try {
+        const rng = (a, b) => a.toFixed(1) + '..' + b.toFixed(1);
+        L.push('the print\'s lines by kind (mm; x, y, z ranges; the shell is ' + C.SHELL_FEATURES.join(', ') + '):');
+        for (const r of C.featureStats(job, R.segMove)) L.push('  ' + r.name + ': ' + r.segs + ' lines, ' + Math.round(r.len) + ' mm, x ' + rng(r.min[0], r.max[0]) + ' y ' + rng(r.min[1], r.max[1]) + ' z ' + rng(r.min[2], r.max[2]));
+        const pieces = C.shellClusters(job, R.segMove, C.frameSegments(job, R.segMove), 0.2);
+        L.push('the outer walls in ' + pieces.length + ' separate piece(s), longest first:');
+        pieces.slice(0, 12).forEach((c, i) => L.push('  ' + (i + 1) + ': ' + c.dims.map((d) => d.toFixed(1)).join(' x ') + ' mm, x ' + rng(c.min[0], c.max[0]) + ' y ' + rng(c.min[1], c.max[1]) + ', ' + Math.round(c.len) + ' mm of line'));
+        if (pieces.length > 12) L.push('  ... and ' + (pieces.length - 12) + ' more');
+      } catch (e) { L.push('(the lines could not be measured: ' + e.message + ')'); }
+    }
+    L.push('');
+    L.push('== What this tab said (newest last; messages and script errors)');
+    const recent = msgLog.slice(-40);
+    if (!recent.length) L.push('(nothing yet)');
+    for (const m of recent) L.push(clock(m.at) + (m.kind === 'info' ? '  ' : '  [' + m.kind + '] ') + m.text);
+    L.push('');
+    L.push('== The plugin');
+    L.push(rep.plugin == null ? (host ? '(asking the plugin\u2026 press Refresh if this stays)' : '(this page is not running in the OrcaSlicer plugin)') : rep.plugin);
+    return L.join('\n');
+  }
+  function renderReport() { if (rep.open) { const t = $('repText'); t.value = reportText(); } }
+  function askReport() { rep.plugin = null; rep.asked = Date.now(); renderReport(); if (host) send({ cmd: 'report_get' }); }
+  function onReport(msg) { rep.plugin = String(msg.text || '(the plugin sent nothing)'); renderReport(); }
+  function openReport() {
+    closeLiveDialog(); rep.open = true; $('repDlg').hidden = false; askReport();
+    setTimeout(() => { if (rep.open && rep.plugin == null && host) { rep.plugin = '(the plugin did not answer: OrcaSlicer may be busy or the plugin may need reloading)'; renderReport(); } }, 4000);
+    $('repText').focus();
+  }
+  function closeReport() { rep.open = false; $('repDlg').hidden = true; }
+  $('repLink').onclick = (e) => { e.preventDefault(); $('optPanel').hidden = true; openReport(); };
+  $('toast').addEventListener('click', () => { if ($('toast').classList.contains('err')) openReport(); });
+  $('repClose').onclick = closeReport;
+  $('repRefresh').onclick = askReport;
+  $('repCopy').onclick = async () => {
+    const ta = $('repText'), btn = $('repCopy'); let ok = false;
+    try { await navigator.clipboard.writeText(ta.value); ok = true; } catch (e) {
+      ta.focus(); ta.select();
+      try { ok = document.execCommand('copy'); } catch (e2) { ok = false; }
+    }
+    if (!ok) { ta.focus(); ta.select(); }
+    btn.textContent = ok ? 'Copied' : 'Press Cmd/Ctrl+C';
+    setTimeout(() => { btn.textContent = 'Copy'; }, 2200);
+  };
+  $('repDlg').addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.preventDefault(); closeReport(); } e.stopPropagation(); });
+
+  /* ---- the printers: the picker next to Live, and what changes with the printer */
+  function renderPrinters() {
+    const s = live.settings || {}, list = Array.isArray(s.printers) ? s.printers : [], sel = $('prnSel');
+    sel.textContent = '';
+    for (const p of list) { const o = document.createElement('option'); o.value = p.id; o.textContent = p.name || p.id; sel.appendChild(o); }
+    const add = document.createElement('option'); add.value = '__add'; add.textContent = 'Add a printer\u2026'; sel.appendChild(add);
+    sel.value = list.some((p) => p.id === s.id) ? s.id : '__add';
+    sel.hidden = !host || list.length < 1;
+    sel.title = 'The printer Live and the camera follow' + (s.name ? ': ' + s.name : '');
+  }
+  /* another printer: what was learned on the old one goes to the old one; Live and the camera follow the new one; the print is timed with what the
+     new one has taught, and the Cam view is where its camera is */
+  function onPrinterChanged(old) {
+    const wasLive = live.on, wasCam = pip.on;
+    live.pfx = old; learnFlush('printer changed');
+    live.pfx = printerId();
+    if (wasLive) { live.on = false; $('liveBtn').classList.remove('on'); live.link = 'off'; }      // (the plugin has stopped the old printer's feeds)
+    if (wasCam) send({ cmd: 'camera_stop' });
+    send({ cmd: 'load_current' }); live.pickKey = '';                  // what the new printer was last sent (Live then checks it against what it prints)
+    retimeJob(); renderLearn(); syncCamUI();
+    if (camV.on) { if (camViewOk()) camViewPlace(); else frame(startView()); }
+    const s = live.settings;
+    if (wasLive && s.host && s.serial && s.has_code) liveSet(true);
+    if (wasCam && s.host && s.has_code) send({ cmd: 'camera_start' });
+    renderLiveBadge();
+    toast('Following ' + printerName());
+  }
+  $('prnSel').onchange = () => {
+    const v = $('prnSel').value;
+    if (v === '__add') { renderPrinters(); openLiveDialog('none', true); return; }
+    send({ cmd: 'live_select', id: v });
+  };
+  function openLiveDialog(after, adding) {
+    const all = live.settings || {}, s = adding ? {} : all;
+    live.adding = !!adding;
+    live.after = typeof after === 'string' ? after : 'live';          // what to do once the settings are saved
+    $('lGo').textContent = { live: 'Save and go live', camera: 'Save and show the camera', none: 'Save' }[live.after] || 'Save';
+    $('lHost').value = s.host || ''; $('lSerial').value = s.serial || ''; $('lCode').value = ''; $('lName').value = s.name || '';
+    $('liveTitle').textContent = adding ? 'Add a printer' : (all.printers && all.printers.length > 1 ? 'Printer: ' + (s.name || '') : 'Follow the print on your printer');
+    $('lRemove').hidden = adding || !s.id || !(all.printers && all.printers.length > 0); $('lRemove').textContent = 'Remove'; live.removeSure = false;
+    $('lAdd').hidden = !!adding || !s.id;
+    $('lCode').placeholder = s.has_code ? 'saved: leave empty to keep it' : '8 characters, on the printer\u2019s screen';
+    $('lErr').textContent = ''; live.wantGo = false; live.dlgOpen = true; $('liveDlg').hidden = false;
+    setTimeout(() => $(s.host ? 'lCode' : 'lHost').focus(), 30);
+  }
+  function closeLiveDialog() { live.dlgOpen = false; live.wantGo = false; $('liveDlg').hidden = true; }
+  $('lClose').onclick = $('lCancel').onclick = closeLiveDialog;
+  $('liveDlg').addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { e.preventDefault(); closeLiveDialog(); }
+    else if (e.key === 'Enter' && e.target.tagName === 'INPUT') { e.preventDefault(); $('lGo').click(); }
+    e.stopPropagation();
+  });
+  $('lGo').onclick = () => {
+    $('lErr').textContent = ''; live.wantGo = true;
+    send({ cmd: 'live_settings_save', id: live.adding ? 'new' : (live.settings && live.settings.id) || '', name: $('lName').value.trim(),
+           host: $('lHost').value.trim(), serial: $('lSerial').value.trim(), code: $('lCode').value.trim() });
+  };
+  $('lAdd').onclick = () => openLiveDialog(live.after === 'none' ? 'none' : live.after, true);
+  $('lRemove').onclick = () => {
+    if (!live.removeSure) { live.removeSure = true; $('lRemove').textContent = 'Click again to remove'; return; }
+    live.removeSure = false; send({ cmd: 'live_remove', id: live.settings && live.settings.id }); closeLiveDialog();
+  };
+  $('liveBtn').onclick = () => {
+    if (live.on) { liveSet(false); return; }
+    const s = live.settings;
+    if (!s || !s.host || !s.serial || !s.has_code) openLiveDialog(); else liveSet(true);
+  };
+  $('liveCfg').onclick = () => openLiveDialog('none');
+  $('liveBtn').hidden = !host; $('liveCfg').hidden = !host;      // Live needs the plugin: not in the standalone page
+
+  /* ------------------------------------------------------------------ camera picture-in-picture */
+  /* The plugin reads the printer's camera and sends pictures ({cmd:'camera_frame', data: base64 JPEG}); the newest one is shown
+     in a box over the 3D view that can be dragged and resized (its place is remembered). No pictures are asked for while
+     the tab is hidden. */
+  const pip = { on: false, ratio: 16 / 9, got: false, paused: false, lastAt: 0, timer: 0 };
+  const pipEl = $('pip');
+  const clearSelection = () => { const sel = window.getSelection && window.getSelection(); if (sel && sel.rangeCount) sel.removeAllRanges(); };
+  $('stage').addEventListener('pointerdown', (e) => {
+    if (!(e.target && e.target.closest && e.target.closest('#hud, #prn, #pip, input, textarea, select'))) clearSelection();
+  }, true);
+  document.addEventListener('selectstart', (e) => { if (document.documentElement.classList.contains('dragging')) e.preventDefault(); });
+  function pipSave() { prefs.pip = { x: pipEl.offsetLeft, y: pipEl.offsetTop, w: pipEl.offsetWidth }; savePrefs(); pipAvoid(); }
+  function pipPlace() {
+    const stage = $('stage'), sw = stage.clientWidth || 800, sh = stage.clientHeight || 500, saved = prefs.pip || {};
+    const w = Math.max(180, Math.min(saved.w || 320, sw * 0.9));
+    pipEl.style.width = w + 'px';
+    const h = pipEl.offsetHeight || (w / pip.ratio + 24);
+    const x = Math.max(0, Math.min(saved.x != null ? saved.x : sw - w - 14, sw - w));
+    const y = Math.max(0, Math.min(saved.y != null ? saved.y : sh - h - 14, sh - h));
+    pipEl.style.left = x + 'px'; pipEl.style.top = y + 'px';
+  }
+  const pipMessage = (text) => { $('pipMsg').textContent = text || ''; };
+  function pipTimerStart() {
+    clearInterval(pip.timer);
+    pip.timer = setInterval(() => {
+      if (pip.on && pip.got && !pip.paused && performance.now() - pip.lastAt > 8000) pipMessage('No picture from the camera for a while\u2026');
+    }, 1000);
+  }
+  function pipShow(on) {
+    if (on === pip.on) return;
+    if (on && !host) return;
+    if (on) {
+      const s = live.settings;
+      if (!s || !s.host || !s.has_code) { openLiveDialog('camera'); return; }      // needs the printer's address and access code
+      pip.on = true; pip.got = false; pip.paused = false; pip.lastAt = performance.now();
+      pipEl.hidden = false; $('pipImg').removeAttribute('src'); pipMessage('Connecting to the camera\u2026'); pipPlace(); pipAvoid();
+      $('camBtn').classList.add('on');
+      send({ cmd: 'camera_start' });
+      pipTimerStart();
+    } else {
+      pip.on = false; pipEl.hidden = true; $('camBtn').classList.remove('on'); pipRelease(); vidStop(); $('pipVid').hidden = true; camStreamStop(); cs.url = '';
+      clearInterval(pip.timer); send({ cmd: 'camera_stop' });
+    }
+  }
+  function onCameraFrame(msg) {
+    if (!pip.on || away) return;                              // out of view the plugin has shut the camera down; a picture still on its way is dropped
+    if (vid.dec) vidStop();
+    $('pipVid').hidden = true;
+    $('pipImg').src = 'data:image/jpeg;base64,' + msg.data;
+    pip.got = true; pip.lastAt = performance.now(); pipMessage('');
+  }
+  $('pipImg').addEventListener('load', () => {
+    const img = $('pipImg');
+    if (img.naturalWidth && img.naturalHeight) {
+      const r = img.naturalWidth / img.naturalHeight;
+      if (Math.abs(r - pip.ratio) > 0.01) { pip.ratio = r; $('pipView').style.aspectRatio = String(r); pipPlace(); pipAvoid(); }
+    }
+  });
+  /* Cameras of the X1, H2, P2 and X2 series send H.264 video ({cmd: 'camera_video', codec, frames: [{k: key picture, t: seconds, d: base64
+     Annex B}]}): the web view decodes it (WebCodecs) and the pictures are drawn as they come. Decoding starts at a key picture; when the
+     decoder falls behind or fails, what is queued is dropped and it starts again at the next key picture. */
+  const vid = { dec: null, codec: '', wantKey: true, drawn: 0, fed: 0, dropped: 0, errors: 0, unsupported: false, last: '' };
+  function vidStop() { const d = vid.dec; vid.dec = null; vid.wantKey = true; if (d) { try { d.close(); } catch (e) { /* closed already */ } } }
+  function vidDecoder(codec) {
+    if (vid.dec && vid.codec === codec && vid.dec.state === 'configured') return vid.dec;
+    vidStop();
+    const cv = $('pipVid'), ctx = cv.getContext('2d');
+    const dec = new VideoDecoder({
+      output: (frame) => {
+        try {
+          if (dec !== vid.dec || !pip.on) return;
+          const w = frame.displayWidth, h = frame.displayHeight;
+          if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
+          ctx.drawImage(frame, 0, 0, w, h);
+          vid.drawn++;
+          if (w && h && Math.abs(w / h - pip.ratio) > 0.01) { pip.ratio = w / h; $('pipView').style.aspectRatio = String(pip.ratio); pipPlace(); pipAvoid(); }
+          if (!pip.got || cv.hidden) { cv.hidden = false; $('pipImg').removeAttribute('src'); }
+          pip.got = true; pip.lastAt = performance.now(); pipMessage('');
+        } finally { frame.close(); }
+      },
+      error: (e) => { vid.errors++; vid.last = String(e && e.message || e); if (dec === vid.dec) { vid.dec = null; vid.wantKey = true; } },
+    });
+    dec.configure({ codec: codec, optimizeForLatency: true });
+    vid.dec = dec; vid.codec = codec; vid.wantKey = true;
+    return dec;
+  }
+  function onCameraVideo(msg) {
+    if (!pip.on || away || !Array.isArray(msg.frames)) return;
+    if (typeof VideoDecoder === 'undefined') {
+      if (!vid.unsupported) { vid.unsupported = true; pipMessage('This printer\u2019s camera sends video, and this view cannot decode video (no WebCodecs in this web view).'); }
+      return;
+    }
+    let dec;
+    try { dec = vidDecoder(String(msg.codec || 'avc1.42E01E')); } catch (e) { vid.errors++; vid.last = String(e && e.message || e); pipMessage('The camera\u2019s video cannot be decoded here (' + vid.last + ').'); return; }
+    for (const f of msg.frames) {
+      let bytes;
+      try { const bin = atob(f.d); bytes = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i); } catch (e) { continue; }
+      if (f.only) vid.wantKey = true;                     // (a key picture on its own, from the sparse fallback: each one starts afresh)
+      if (!vidFeed(dec, !!f.k, +f.t || 0, bytes)) return;
+    }
+    if (!pip.got) pipMessage('Connected, decoding the camera\u2019s video\u2026');
+  }
+  function vidFeed(dec, key, t, bytes) {
+    if (dec.decodeQueueSize > 20) { vid.wantKey = true; vid.dropped++; }          // too far behind: start again at the next key picture
+    if (vid.wantKey && !key) { vid.dropped++; return true; }
+    try {
+      dec.decode(new EncodedVideoChunk({ type: key ? 'key' : 'delta', timestamp: Math.round(t * 1e6), data: bytes }));
+      vid.wantKey = false; vid.fed++; return true;
+    } catch (e) { vid.errors++; vid.last = String(e && e.message || e); vidStop(); return false; }
+  }
+  /* The camera's pictures come over a stream from the plugin (a server on this computer), not as messages: a message is a script OrcaSlicer runs,
+     and a camera's worth of them filled its memory. Records: kind (J: a JPEG picture, V: an H.264 picture), data size (4 bytes), header size
+     (2 bytes), a JSON header, the data. When the stream cannot be read the plugin is told, and sends a few pictures the old way. */
+  const cs = { url: '', ctl: null, bytes: 0, records: 0, failed: '', lastUrl: '' };
+  function camStreamStop() { const c = cs.ctl; cs.ctl = null; if (c) { try { c.abort(); } catch (e) { /* done already */ } } }
+  async function camStreamRead(url) {
+    camStreamStop();
+    const ctl = new AbortController(); cs.ctl = ctl; cs.url = url;
+    let buf = new Uint8Array(0);
+    try {
+      const r = await fetch(url, { signal: ctl.signal, cache: 'no-store' });
+      if (!r.ok || !r.body) throw new Error('HTTP ' + r.status);
+      const rd = r.body.getReader();
+      while (true) {
+        const { value, done } = await rd.read();
+        if (done || ctl !== cs.ctl) break;
+        cs.bytes += value.length;
+        if (buf.length) { const b = new Uint8Array(buf.length + value.length); b.set(buf); b.set(value, buf.length); buf = b; } else buf = value;
+        let at = 0;
+        while (buf.length - at >= 7) {
+          const dv = new DataView(buf.buffer, buf.byteOffset + at), size = dv.getUint32(1), hsize = dv.getUint16(5);
+          if (buf.length - at < 7 + hsize + size) break;
+          const kind = String.fromCharCode(buf[at]);
+          let head = {};
+          try { head = JSON.parse(new TextDecoder().decode(buf.subarray(at + 7, at + 7 + hsize))); } catch (e) { /* a header that is not JSON: none */ }
+          const data = buf.slice(at + 7 + hsize, at + 7 + hsize + size);
+          at += 7 + hsize + size; cs.records++;
+          camRecord(kind, head, data);
+        }
+        if (at) buf = buf.slice(at);
+      }
+    } catch (e) {
+      if (ctl !== cs.ctl || ctl.signal.aborted) return;            // stopped on purpose
+      cs.failed = String(e && e.message || e);
+      send({ cmd: 'camera_stream_failed', why: cs.failed });
+      if (pip.on && !pip.got) pipMessage('The camera\u2019s picture stream could not be read here (' + cs.failed + '); a picture now and then instead.');
+      return;
+    }
+    if (ctl === cs.ctl) { cs.ctl = null; if (pip.on && !away && cs.url === url) setTimeout(() => { if (pip.on && !away && !cs.ctl && cs.url === url) camStreamRead(url); }, 1000); }      // the stream ended: read it again
+  }
+  function camRecord(kind, head, data) {
+    if (!pip.on || away) return;
+    if (kind === 'V') {
+      if (typeof VideoDecoder === 'undefined') { onCameraVideo({ codec: head.c, frames: [] }); return; }
+      let dec;
+      try { dec = vidDecoder(String(head.c || 'avc1.42E01E')); } catch (e) { vid.errors++; vid.last = String(e && e.message || e); return; }
+      vidFeed(dec, !!head.k, +head.t || 0, data);
+      if (!pip.got) pipMessage('Connected, decoding the camera\u2019s video\u2026');
+    } else if (kind === 'J') {
+      if (vid.dec) vidStop();
+      $('pipVid').hidden = true;
+      const img = $('pipImg'), old = img.dataset.blob;
+      const u = URL.createObjectURL(new Blob([data], { type: 'image/jpeg' }));
+      img.dataset.blob = u; img.src = u;
+      if (old) setTimeout(() => URL.revokeObjectURL(old), 2000);
+      pip.got = true; pip.lastAt = performance.now(); pipMessage('');
+    }
+  }
+  function onCameraStream(msg) {
+    if (!msg.url) { cs.failed = msg.why || 'no stream'; return; }      // the plugin could not start it: it sends a few pictures the old way
+    cs.failed = ''; cs.lastUrl = msg.url;
+    if (pip.on && !away) camStreamRead(msg.url);
+  }
+  function onCameraStatus(msg) {
+    if (!pip.on || msg.link === 'off') return;
+    if (msg.link === 'online') { if (!pip.got) pipMessage('Connected, waiting for the first picture\u2026'); return; }
+    pip.got = false;
+    pipMessage({ connecting: 'Connecting to the camera\u2026', offline: 'The camera is unreachable, trying again\u2026',
+                 permission: 'Waiting for your answer to OrcaSlicer\u2019s permission prompt (choose Yes)' }[msg.link] || '');
+  }
+  function onCameraError(msg) {
+    if (!pip.on) { toast(msg.message || 'Camera: something went wrong', true); return; }
+    pip.got = false; pipMessage(msg.message || 'Something went wrong with the camera.');      // the box stays up so the reason can be read
+  }
+  (function pipDrag() {
+    let mode = null, sx = 0, sy = 0, ox = 0, oy = 0, ow = 0;
+    const down = (m) => (e) => {
+      if (e.button || (m === 'move' && e.target.closest('button'))) return;
+      mode = m; sx = e.clientX; sy = e.clientY; ox = pipEl.offsetLeft; oy = pipEl.offsetTop; ow = pipEl.offsetWidth;
+      document.documentElement.classList.add('dragging'); clearSelection();       // a drag must not start selecting text
+      e.currentTarget.setPointerCapture(e.pointerId); e.preventDefault();
+    };
+    const move = (e) => {
+      if (!mode) return;
+      const stage = $('stage'), sw = stage.clientWidth, sh = stage.clientHeight, dx = e.clientX - sx, dy = e.clientY - sy;
+      if (mode === 'move') {
+        pipEl.style.left = Math.max(0, Math.min(ox + dx, sw - pipEl.offsetWidth)) + 'px';
+        pipEl.style.top = Math.max(0, Math.min(oy + dy, sh - pipEl.offsetHeight)) + 'px';
+      } else {
+        pipEl.style.width = Math.max(180, Math.min(ow + dx, sw - ox, (sh - oy - 24) * pip.ratio)) + 'px';
+      }
+    };
+    const up = () => { document.documentElement.classList.remove('dragging'); if (mode) { mode = null; pipSave(); } };
+    for (const [el, m] of [[pipEl.querySelector('.pbar') || $('pipView'), 'move'], [$('pipGrip'), 'size']]) {
+      el.addEventListener('pointerdown', down(m)); el.addEventListener('pointermove', move);
+      el.addEventListener('mousedown', (e) => { if (!e.target.closest || !e.target.closest('button')) e.preventDefault(); });   // some engines select on mousedown whatever pointerdown did
+      el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up); el.addEventListener('lostpointercapture', up);
+    }
+  })();
+  window.addEventListener('resize', () => { if (pip.on) pipPlace(); });
+  window.addEventListener('blur', () => document.documentElement.classList.remove('dragging'));      // a drag that ended unseen must not leave selecting switched off
+  $('camBtn').onclick = () => pipShow(!pip.on);
+  $('pipClose').onclick = () => pipShow(false);
+  if (window.PLAYBACK_BUILD) {                                    // a local build: its number, always in sight, so an update can be checked at a glance
+    $('buildTag').textContent = 'Local build ' + window.PLAYBACK_BUILD; $('buildTag').hidden = false;
+    $('buildTag').title = 'The number of this local build. If it is not the number of your latest build, OrcaSlicer is still running an older copy: update it and reload the plugin.';
+  }
+  $('camBtn').hidden = !host;                                    // the camera needs the plugin: not in the standalone page
 
   function loop(now) {
-    requestAnimationFrame(loop);
-    if (lastLoop && now - lastLoop > 1500) {
-      // the view was hidden (no frames were drawn). If playback keeps going while away, catch the
-      // clock up by the time spent away so the print has progressed when you come back.
+    rafId = 0;
+    if (away) return;
+    if (document.hidden) { onLeave('hidden'); return; }          // hidden, and nobody said so: stop drawing
+    rafId = requestAnimationFrame(loop);
+    if (lastLoop && now - lastLoop > 1500 && (document.hidden || !document.hasFocus()) && !(inputAt > lastLoop)) {       // (a page that was used in the meantime was in view: a slow frame, not a hidden tab)
+      // no frames were drawn for a while and the view is not the focus: it was hidden without being told. If playback keeps going
+      // while away, catch the clock up by the time spent away so the print has progressed when you come back.
       if (playing && prefs.pauseOnLeave === false && job) {
         simT = Math.min(job.total, simT + (now - lastLoop) / 1000 * prefs.speed);
         lastFrame = now; updateScene(true); updateHud();
       }
-      onLeave(); onReturn();
+      onLeave('stalled'); onReturn('stalled');
     }
     lastLoop = now;
-    if (codeOpen && job && playing) {
+    if (codeOpen && job && (playing || live.on)) {
       const cur = job.line[curMove];
       if (cur !== codeLastCur) { codeLastCur = cur; codeFollowTo(false); renderCode(); }
     }
     stepCodeScroll();
-    if (playing && job) {
+    if (live.on && job) liveFrame(now);
+    else if (playing && job) {
       const dt = Math.min(0.25, (now - lastFrame) / 1000); lastFrame = now;
       simT += dt * prefs.speed;
-      if (simT >= job.total) { simT = job.total; setPlaying(false); }
+      if (simT >= job.total) { simT = job.total; setPlaying(false, 'reached the end of the print'); }
       updateScene(false);
       if (now - hudTimer > 90) { hudTimer = now; updateHud(); }
     }
     if (controls.update()) dirty = true;
     if (prefs.follow && job) dirty = true;
-    if (dirty) { renderer.render(scene, camera); dirty = false; }
+    if (dirty) { drawScene(false); dirty = false; }
+    else aaIdle(now);
   }
 
   /* ------------------------------------------------------------------ loading */
   async function loadText(text, meta) {
     meta = meta || {};
-    setPlaying(false);
+    setPlaying(false, 'a print was loaded' + (meta.name ? ' (' + meta.name + ')' : ''));
     busy('Reading G-code…', 0); await nextFrame();
     let parsed;
     try {
       parsed = C.parseGcode(text, { flags: prefs.flags || {}, progress: (f) => { $('busyBar').style.width = Math.round(f * 85) + '%'; } });
       busy('Planning motion…', 0.88); await nextFrame();
       C.planJob(parsed, { align: prefs.timing === 'aligned' });
+      C.applyLearned(parsed, learnedFor(parsed, live.on ? live.st : null));        // timed as the printer has been found to take, when it has been watched enough
     } catch (err) {
       busy(null); toast('Could not read this G-code: ' + err.message, true); console.error(err); return false;
     }
@@ -1227,7 +2851,11 @@
     // a new G-code replacing one on screen (a re-slice) keeps the view and the time, unless the
     // new print is somewhere else on the bed or shorter than the moment being shown
     const prev = job ? { t: simT, model: job.bed.model } : null;
-    job = parsed; gcodeText = text; lineStarts = null; codeLastCur = -1; currentMeta = meta;
+    learnFlush('new G-code');
+    job = parsed; gcodeText = text; lineStarts = null; codeLastCur = -1; currentMeta = meta; chgShown = null; $('chg').hidden = true;
+    R.built = null;                                // the tables (R.segMove ...) are still the old print's until buildPaths has run: no model is asked for meanwhile
+    resetShadow();
+    R.cid = (meta && meta.cid) || '';              // the saved slice this G-code came from: its model is kept with it
     if (codeOpen) { codeScroll.scrollTop = 0; }
     busy('Building paths…', 0.95); await nextFrame();
     for (const k in featVisible) delete featVisible[k];
@@ -1251,14 +2879,178 @@
       const a = prev.model, b = job.bed.model;
       keepView = keepView || (a.minX <= b.maxX && b.minX <= a.maxX && a.minY <= b.maxY && b.minY <= a.maxY);
     } else simT = 0;
-    if (!keepView) frame('iso');
+    if (camV.on) { if (!camViewOk()) frame(startView()); else if (camViewUntouched()) camViewPlace(); }               // (the camera's view stays while prints change, unless the plate is not the A1's)
+    else if (!keepView) frame(startView());
     renderFlags();
     updateScene(true); updateHud();
+    if (dbg.on) dbgJob();
+    if (live.on) liveRecompute();
     busy(null);
     return true;
   }
+  /* ------------------------------------------------------------------ learned timing
+     What Live sees the printer do (how long each stretch of print takes, how long it takes to start, to change filament) is learned between
+     prints (core.js, "learned timing") and kept with the preferences. A job is timed with the model of its timing (slicer-synced or planner)
+     and of the printer's speed mode, once it has seen enough; otherwise the plan's own times stand. */
+  const LEVELS = { 1: 'Silent', 2: 'Standard', 3: 'Sport', 4: 'Ludicrous' };
+  function timeStore() {
+    const t = prefs.timeModel;
+    if (!t || typeof t !== 'object' || !t.models || typeof t.models !== 'object') prefs.timeModel = C.tmStore();
+    const m = prefs.timeModel.models;
+    for (const k of Object.keys(m)) if (k.indexOf(':') < 0) { if (!m['p1:' + k]) m['p1:' + k] = m[k]; delete m[k]; }      // learned before there could be several printers: the first one's
+    return prefs.timeModel;
+  }
+  /* the printer Live and the camera use (the plugin keeps the list; 'p1' when none is saved, or outside OrcaSlicer). Each learns its own timing:
+     its models' keys start with its id */
+  function printerId() {
+    try { return live && live.settings && /^p\d{1,3}$/.test(String(live.settings.id || '')) ? live.settings.id : 'p1'; } catch (e) { return 'p1'; }      // (before the Live state exists)
+  }
+  function printerName() {
+    try { return (live && live.settings && live.settings.name) || 'this printer'; } catch (e) { return 'this printer'; }
+  }
+  const ownKey = (k) => k.indexOf(printerId() + ':') === 0;
+  function learnedFor(j, st) {
+    if (prefs.learn === false || !j || !j.baseDur) return null;
+    const base = printerId() + ':' + (j.aligned ? 'a' : 'p'), on = st && st.speed_pct > 0, lvl = on ? C.tmLevel(st) : 2;
+    return C.tmModelFor(timeStore(), base, lvl, on ? C.tmFactor(st) : 1);
+  }
+  /* time the job on screen again (another model, another speed mode, the option switched), staying at the same place in the print */
+  function retimeJob() {
+    if (!job || !job.baseDur) return;
+    const m = learnedFor(job, live.on ? live.st : null);
+    simT = C.keepPlace(job, simT, () => { if (!C.applyLearned(job, m)) C.applyLearned(job, null); });
+    if (live.on) C.liveRebase(live.trk);
+    if (prefs.color === 'layertime') { computeColors(); if (R.main.userData.thin) R.main.geometry.attributes.color.needsUpdate = true; else R.main.geometry.setColors(R.col); }
+    describeTiming(); updateScene(true); updateHud();
+  }
+  /* the printer reports another speed mode: the model for it (or the Standard one) times the print */
+  function liveModeCheck() {
+    if (!job || !job.baseDur || !live.st || live.st.state === 'unknown' || !(live.st.speed_pct > 0)) return;
+    const m = learnedFor(job, live.st);
+    if ((m ? m.key : '') !== (job.learned ? job.learned.key : '')) retimeJob();
+  }
+  /* what the tracker has collected goes into the model: when the print ends, when the tab leaves, in between for a long print */
+  function learnFlush(why) {
+    const tm = live.trk && live.trk.tm;
+    if (!tm || (!tm.rows.length && !tm.eps.length)) return;
+    const pfx = live.pfx || printerId();                // (the printer these were seen on, even when another has just been picked)
+    const rows = tm.rows.splice(0).concat(tm.eps.splice(0)).map((r) => (r && r.key && r.key.indexOf(':') < 0 ? Object.assign({}, r, { key: pfx + ':' + r.key }) : r));
+    live.flushAt = performance.now();
+    if (prefs.learn === false) return;
+    if (live.misfit && live.misfit.stamp === loadedStamp) { logMsg('Learned timing: ' + rows.length + ' stretches not learned (' + why + '): the slice on screen does not fit what the printer reports'); return; }
+    try { C.tmFold(timeStore(), rows, Date.now(), why === 'print ended', live.printId ? live.printId.base + '@' + live.printId.at : ''); } catch (e) { logMsg('Learned timing: ' + e.message, 'script error'); return; }
+    if (dbg.on) dbgWrite({ k: 'ev', t: dbgT(), what: 'learned', why: why, rows: rows.length });
+    logMsg('Learned timing: ' + rows.length + ' stretches (' + why + ')');
+    savePrefs(true); renderLearn();
+  }
+  /* which print this is: the printer's job (its task, or its name and layer count) and when it was first seen. Another job, or the printer seen idle in between,
+     is another print; leaving the tab and coming back is not. The model counts a print once, however many times its stretches are folded in. */
+  /* tell the plugin whether the tab learns from the print it follows live: its recording of those reports is then not learned from again */
+  function liveLearningSay() {
+    const on = !!(live.on && job && job.baseDur && live.st && live.matches && prefs.learn !== false && !(live.misfit && live.misfit.stamp === loadedStamp));
+    if (on !== live.learnSaid) { live.learnSaid = on; send({ cmd: 'live_learning', on: on }); }
+  }
+  /* ---- background learning: prints the plugin recorded while the tab was closed or followed another printer. One at a time, when the tab
+     is open: the recording and its slice are read from the plugin's local server, replayed in a worker (the G-code is parsed there, not on
+     the page), and the stretches go into that printer's learned timing */
+  const bgl = { busy: false, timer: 0, log: [], mode: '', last: '', asked: 0 };
+  const bgOn = () => prefs.learn !== false && prefs.learnBackground !== false;
+  function bgKick(ms) {
+    clearTimeout(bgl.timer); bgl.timer = 0;
+    if (!host || !bgOn()) return;
+    bgl.timer = setTimeout(bgAsk, ms == null ? 20000 : ms);
+  }
+  function bgAsk() {
+    bgl.timer = 0;
+    if (!bgOn()) return;
+    if (bgl.busy || document.hidden || away) { bgKick(60000); return; }
+    bgl.asked++; send({ cmd: 'rec_next' });
+  }
+  async function bgFetch(url) {
+    const r = await fetch(url, { cache: 'no-store' });
+    if (!r.ok) throw new Error('the plugin\u2019s local server said ' + r.status);
+    return await r.text();
+  }
+  function bgRun(g, r, opts) {
+    const here = () => new Promise((resolve, reject) => setTimeout(() => { try { bgl.mode = 'page'; resolve(C.learnFromRecording(g, r, opts)); } catch (e) { reject(e); } }, 0));
+    let w = null, url = '';
+    try {
+      const src = ($('coreJs') || {}).textContent || '';
+      if (!src || typeof Worker === 'undefined') return here();
+      url = URL.createObjectURL(new Blob(['var window = self;\n' + src + '\n;self.onmessage = function (e) { try { self.postMessage({ ok: true, out: self.PlaybackCore.learnFromRecording(e.data.g, e.data.r, e.data.o) }); } catch (err) { self.postMessage({ ok: false, why: String(err && err.message || err) }); } };'], { type: 'text/javascript' }));
+      w = new Worker(url);
+    } catch (e) { if (url) URL.revokeObjectURL(url); return here(); }
+    return new Promise((resolve, reject) => {
+      const end = () => { clearTimeout(timer); try { w.terminate(); } catch (e) { /* gone */ } URL.revokeObjectURL(url); };
+      const timer = setTimeout(() => { end(); reject(new Error('the replay took too long')); }, 600000);
+      w.onmessage = (e) => { end(); bgl.mode = 'worker'; if (e.data && e.data.ok) resolve(e.data.out); else reject(new Error((e.data && e.data.why) || 'the replay failed')); };
+      w.onerror = (e) => { end(); if (e && e.preventDefault) e.preventDefault(); here().then(resolve, reject); };      // (a web view that runs no worker from a blob: on the page, then)
+      w.postMessage({ g: g, r: r, o: opts });
+    });
+  }
+  async function onRecItem(msg) {
+    if (bgl.busy) return;
+    bgl.busy = true;
+    const t0 = performance.now();
+    let ok = false, why = '', rows = 0;
+    try {
+      const texts = await Promise.all([bgFetch(msg.gcode), bgFetch(msg.reports)]);
+      const out = await bgRun(texts[0], texts[1], { align: prefs.timing === 'aligned', flags: prefs.flags || {}, fields: msg.fields, prefix: msg.printer || 'p1' });
+      if (out.unfit > out.fit) why = 'the slice has ' + out.layers + ' layers, the printer reported another count';
+      else if (!out.rows.length) why = out.skipped ? 'learned live in the tab' : 'nothing in it could be timed';
+      else if (!bgOn()) why = 'switched off meanwhile';
+      else {
+        C.tmFold(timeStore(), out.rows, Date.now(), true, (msg.task || ((msg.job || '') + '|' + (msg.total || 0))) + '@' + Math.round((msg.start || 0) * 1000));
+        rows = out.rows.length; ok = true;
+        savePrefs(true); renderLearn(); retimeJob();
+      }
+    } catch (e) { why = String(e && e.message || e).slice(0, 160); }
+    const line = (msg.pname || msg.printer) + ' \u201c' + (msg.job || msg.name || 'print') + '\u201d: ' + (ok ? rows + ' stretches learned' : 'not learned (' + why + ')') + ' in ' + ((performance.now() - t0) / 1000).toFixed(1) + ' s';
+    bgl.log.push(line); bgl.log = bgl.log.slice(-8);
+    logMsg('Background learning: ' + line);
+    send({ cmd: 'rec_done', id: msg.id, ok: ok, why: why, rows: rows, gcode: msg.gcode, reports: msg.reports });
+    bgl.busy = false;
+    bgKick(3000);
+  }
+  function onRecNone(msg) {
+    bgl.last = msg.why || (msg.open ? msg.open + ' print(s) being recorded' : 'nothing waiting');
+    if (msg.why !== 'off') bgKick(600000);           // (a print that ends while the tab is open is learned from ten minutes later at most)
+  }
+  function livePrintCheck(st) {
+    if (st.state === 'running' || st.state === 'paused' || st.state === 'prepare') {
+      const base = st.task || ((st.job || '') + '|' + (st.total || 0));
+      if (!live.printId || live.printId.base !== base || live.idleSeen) live.printId = { base: base, at: st.rec_at > 0 ? st.rec_at : Date.now() };   // (rec_at: when the plugin's recording of it started, so a background replay of it counts the same print)
+      live.idleSeen = false;
+    } else if (st.state === 'idle' || st.state === 'finished' || st.state === 'failed') live.idleSeen = true;
+  }
+  function liveLearnCheck(st) {
+    const tm = live.trk.tm, was = live.lastState; live.lastState = st.state;
+    if (!tm) return;
+    if (was === 'running' && (st.state === 'finished' || st.state === 'idle' || st.state === 'failed')) learnFlush('print ended');
+    else if (tm.rows.length + tm.eps.length >= 150 || (tm.rows.length + tm.eps.length > 0 && performance.now() - live.flushAt > 600000)) learnFlush('periodic');
+  }
+  function renderLearn() {
+    const note = $('learnNote'); if (!note) return;
+    const store = timeStore(), keys = Object.keys(store.models).filter((k) => ownKey(k) && store.models[k] && store.models[k].prints > 0).sort();
+    $('learnReset').disabled = !keys.length;
+    const many = live.settings && Array.isArray(live.settings.printers) && live.settings.printers.length > 1;
+    if (!keys.length) { note.textContent = 'Nothing learned yet' + (many ? ' for ' + printerName() : '') + ': with Live on, each print teaches how long this printer really takes.'; return; }
+    note.textContent = (many ? printerName() + ':\n' : '') + keys.map((k) => {
+      const e = store.models[k], lvl = k.split('|')[1], used = e.n >= C.TM_MIN_N;
+      return (LEVELS[lvl] || 'Speed ' + lvl) + (k.split(':')[1][0] === 'p' ? ' (planner)' : '') + ': ' + e.prints + ' print' + (e.prints === 1 ? '' : 's') + ', ' + e.rows + ' stretches, ' + (e.eps.start || 0) + ' starts, ' + (e.eps.change || 0) + ' filament changes' +
+             (e.e0 != null && e.e1 != null ? '; over the recent prints the plan was ' + Math.round(e.e0 * 100) + '% off its stretches, the model ' + Math.round(e.e1 * 100) + '%' : '') + (used ? '' : ' (not enough of its own yet: the other speed modes\u2019 learning times it, with the lines at its speed)');
+    }).join('\n');
+  }
   function describeTiming() {
     const b = $('timingBadge'); b.hidden = false;
+    if (job.learned) {
+      b.className = 'badge ok'; b.textContent = 'Learned from your printer \u00b7 ' + fmtLong(job.total);
+      const lv = (k) => LEVELS[String(k).split('|')[1]] || 'another speed mode';
+      b.title = 'Timed with what Live has seen this printer do over ' + job.learned.prints + ' print' + (job.learned.prints === 1 ? '' : 's') + ' (each kind of line, layer changes, the start, filament changes). ' +
+                (job.learned.from ? 'Not enough learned in ' + lv(job.learned.key) + ' yet: what ' + lv(job.learned.from) + ' taught, with the lines at ' + lv(job.learned.key) + ' speed (waits, changes and the start take as long). ' : '') +
+                (job.aligned ? 'The slicer\u2019s estimate is ' : 'The motion planner alone says ') + fmtLong(job.learned.baseTotal) + '.';
+      return;
+    }
     if (job.aligned) {
       const adjusted = Math.abs(job.total - job.estimate) > 1;
       b.className = 'badge ok'; b.textContent = (adjusted ? 'Synced to slicer, adjusted for print options · ' : 'Synced to slicer · ') + fmtLong(job.total);
@@ -1338,24 +3130,19 @@
   let incoming = null;
   function requestLatest(quiet) {
     if (!host) { toast('Latest slice is only available inside OrcaSlicer.', true); return; }
-    hideNewSlice();
     busy('Fetching the latest slice…', 0.02);
-    send({ cmd: 'load_latest', quiet: !!quiet });
+    send({ cmd: 'load_latest', quiet: !!quiet, auto: !!quiet });          // by itself (quiet): the print that was sent; the button: the newest slice
   }
-  /* A newer slice than the one shown: load it if nothing is shown yet, otherwise ask. */
-  let loadedStamp = null, dismissedStamp = null, offeredStamp = null;
+  /* What is shown is the print last sent to the printer (see onPrintSent), and it stays until another print is sent or the user
+     loads something. Slicing, editing and opening other projects in OrcaSlicer change nothing here, and nothing is asked. Only an
+     empty tab loads one by itself: the print that was sent, else the newest slice. */
+  let loadedStamp = null, dismissedStamp = null;
   function considerLatest(latest) {
-    if (!latest || !latest.stamp) return;
+    if (!latest || !latest.stamp || away || document.hidden) return;      // nothing is fetched or read in the background
+    if (job || incoming || $('busy').style.display === 'grid') return;
     if (latest.stamp === loadedStamp || latest.stamp === dismissedStamp) return;
-    if (incoming || $('busy').style.display === 'grid') return;
-    if (!job) { requestLatest(true); return; }
-    offeredStamp = latest.stamp;
-    $('newSliceWhen').textContent = latest.when ? '· ' + latest.when : '';
-    $('newSlice').hidden = false;
+    requestLatest(true);
   }
-  function hideNewSlice() { $('newSlice').hidden = true; }
-  $('nsLoad').onclick = () => requestLatest(false);
-  $('nsKeep').onclick = () => { dismissedStamp = offeredStamp; hideNewSlice(); };
   $('btnLatest').onclick = $('eLatest').onclick = () => requestLatest(false);
   $('btnLatest').disabled = !host; $('eLatest').disabled = !host;
 
@@ -1365,22 +3152,24 @@
       case 'saved': onSaved(msg); break;
       case 'lib_begin': case 'lib_chunk': case 'lib_end': onLibMessage(msg); break;
       case 'status': {
-        if (msg.prefs && typeof msg.prefs === 'object') { Object.assign(prefs, msg.prefs); syncOptionUI(); }
+        if (msg.prefs && typeof msg.prefs === 'object') { Object.assign(prefs, msg.prefs); syncOptionUI(); aaChanged(); }
         renderSetup(msg);
         considerLatest(msg.latest);
+        bgKick();
         break;
       }
       case 'latest_info':
         renderSetup(msg);
-        if (!document.hidden) considerLatest(msg.latest);
+        considerLatest(msg.latest);
         break;
+      case 'print_sent': onPrintSent(msg); break;
       case 'slice_ready':
-        // sliced while this tab is hidden: nothing to do now, the check runs when the tab is shown
+        // a slice changes nothing on screen (only an empty tab loads one)
         renderSetup(msg);
-        if (!document.hidden) considerLatest(msg.latest);
+        considerLatest(msg.latest);
         break;
       case 'gcode_begin':
-        incoming = { id: msg.id, name: msg.name, size: msg.size, when: msg.when, stamp: msg.stamp, parts: new Array(msg.chunks), got: 0 };
+        incoming = { id: msg.id, name: msg.name, size: msg.size, when: msg.when, stamp: msg.stamp, cid: msg.cid || '', parts: new Array(msg.chunks), got: 0 };
         busy('Receiving ' + (msg.name || 'G-code') + '…', 0.02);
         break;
       case 'gcode_chunk':
@@ -1393,7 +3182,12 @@
         const inc = incoming; incoming = null;
         if (inc.got !== inc.parts.length) { busy(null); toast('The G-code transfer was incomplete; try again.', true); break; }
         $('plateSel').hidden = true; pendingPlates = null;
-        loadText(inc.parts.join(''), { name: inc.name, when: inc.when }).then((ok) => { if (ok) { loadedStamp = inc.stamp || null; hideNewSlice(); } });
+        loadText(inc.parts.join(''), { name: inc.name, when: inc.when, cid: inc.cid }).then((ok) => { if (ok) loadedStamp = inc.stamp || null; });
+        break;
+      }
+      case 'save_wait': {                                     // the plugin is waiting for the user's answer to OrcaSlicer's permission prompt for the chosen folder: the page waits too
+        const p = pendingSaves.get(msg.id); if (p && p.arm) p.arm(SAVE_WAIT_MS);
+        toast('Waiting for your answer to OrcaSlicer\u2019s permission prompt for ' + (msg.folder || 'the folder') + ' (choose Yes). If you choose No, the recording stays in the plugin\u2019s exports folder.');
         break;
       }
       case 'error':
@@ -1402,6 +3196,29 @@
         if (msg.setup) renderSetup(msg);
         break;
       case 'toast': toast(msg.message); break;
+      case 'model_begin':
+        if (msg.key !== R.modelKey) break;
+        modelIn = { key: msg.key, parts: new Array(msg.chunks), got: 0, nv: msg.vertices, nt: msg.triangles };
+        if (msg.approx) toast('Model shadow: ' + msg.approx);
+        break;
+      case 'model_chunk':
+        if (!modelIn || msg.key !== modelIn.key) break;
+        modelIn.parts[msg.i] = msg.data; modelIn.got++;
+        break;
+      case 'model_end': onModelEnd(msg); break;
+      case 'model_result': if (msg.key === R.modelKey && !msg.ok) { modelIn = null; modelFailed(msg.reason || 'OrcaSlicer has no model to show.'); } break;
+      case 'report': onReport(msg); break;
+      case 'live_status': onLiveStatus(msg); break;
+      case 'live_pick_result': onLivePick(msg); break;
+      case 'camera_frame': onCameraFrame(msg); break;
+      case 'camera_video': onCameraVideo(msg); break;
+      case 'camera_stream': onCameraStream(msg); break;
+      case 'camera_status': onCameraStatus(msg); break;
+      case 'camera_error': onCameraError(msg); break;
+      case 'live_settings': onLiveSettings(msg); break;
+      case 'live_error': onLiveError(msg); break;
+      case 'rec_item': onRecItem(msg); break;
+      case 'rec_none': onRecNone(msg); break;
     }
   }
   function renderSetup(msg) {
@@ -1420,8 +3237,9 @@
   applyTheme();
   if (window.matchMedia) window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme);
   resize();
-  requestAnimationFrame(loop);
   send({ cmd: 'hello' });
+  send({ cmd: 'live_settings_get' });
+  if (document.hidden) onLeave('hidden at start'); else startLoop();
   // test hook: standalone page can be driven from the console / a harness
   /* ------------------------------------------------------------------ export: video and images
      Frames are rendered one by one at the chosen size and time step (not recorded off the screen),
@@ -1598,7 +3416,7 @@
   }
   async function openExport() {
     if (!job || X.running) return;
-    setPlaying(false);
+    setPlaying(false, 'the export dialog was opened');
     X.open = true; xs('expDlg').hidden = false; xs('xProg').hidden = true; showExportResult(null);
     const so = layerOffset(), n = job.layers.length - so, cur = job.layer[Math.min(curMove, job.moves - 1)] - so + 1;
     xs('xL0').max = xs('xL1').max = n;
@@ -1640,24 +3458,24 @@
   function withRenderSize(w, h, fn) {
     const pr = renderer.getPixelRatio();
     renderer.setPixelRatio(1); renderer.setSize(w, h, false);
-    camera.aspect = w / h; camera.updateProjectionMatrix();
-    if (lineMat) { lineMat.resolution.set(w, h); lineMatPartial.resolution.set(w, h); }
+    setAspect(w, h);
+    if (lineMat) { lineMat.resolution.set(w, h); lineMatPartial.resolution.set(w, h); lineMatGhost.resolution.set(w, h); }
     try { return fn(); } finally { renderer.setPixelRatio(pr); resize(); }
   }
   async function withRenderSizeAsync(w, h, fn) {
     const pr = renderer.getPixelRatio();
     const apply = () => {
       renderer.setPixelRatio(1); renderer.setSize(w, h, false);
-      camera.aspect = w / h; camera.updateProjectionMatrix();
-      if (lineMat) { lineMat.resolution.set(w, h); lineMatPartial.resolution.set(w, h); }
+      setAspect(w, h);
+      if (lineMat) { lineMat.resolution.set(w, h); lineMatPartial.resolution.set(w, h); lineMatGhost.resolution.set(w, h); }
     };
     apply(); X.applySize = apply;
     try { return await fn(); } finally { X.applySize = null; renderer.setPixelRatio(pr); resize(); }
   }
-  function renderAt(t) {
+  function renderAt(t, full) {
     simT = Math.max(0, Math.min(job.total, t));
     updateScene(true); controls.update();
-    renderer.render(scene, camera); dirty = false;
+    drawScene(!!full); dirty = false;
   }
   function progress(frac, text) {
     xs('xBar').style.width = Math.round(Math.max(0, Math.min(1, frac)) * 100) + '%';
@@ -1678,7 +3496,7 @@
         for (let i = 0; i < p.frames; i++) {
           if (X.cancel) throw new Error('cancelled');
           if (X.applySize) X.applySize();
-          renderAt(p.t0 + i * dtSim);
+          renderAt(p.t0 + i * dtSim, 1);
           g2.drawImage(canvas, 0, 0, w, h);
           const data = g2.getImageData(0, 0, w, h).data;
           const palette = quantize(data, 256, { format: 'rgb565' });
@@ -1722,7 +3540,7 @@
           if (X.cancel) throw new Error('cancelled');
           if (encErr) throw encErr;
           if (X.applySize) X.applySize();
-          renderAt(p.t0 + i * dtSim);
+          renderAt(p.t0 + i * dtSim, 1);
           const vf = new VideoFrame(canvas, { timestamp: Math.round(i * frameUs), duration: Math.round(frameUs) });
           enc.encode(vf, { keyFrame: i % (fps * 2) === 0 }); vf.close();
           while (enc.encodeQueueSize > 6) await new Promise((r) => setTimeout(r, 2));
@@ -1812,7 +3630,7 @@
         for (let i = 0; i < p.frames; i++) {
           if (X.cancel) throw new Error('cancelled');
           if (X.applySize) X.applySize();
-          renderAt(p.t0 + i * dtSim);
+          renderAt(p.t0 + i * dtSim, 1);
           g2.drawImage(canvas, 0, 0, w, h);
           addFrame(g2.getImageData(0, 0, w, h).data);
           const left = (performance.now() - t0) / (i + 1) * (p.frames - i - 1) / 1000;
@@ -1831,7 +3649,7 @@
     if (what === 'render') {
       const h = scale === '2160' ? 2160 : Math.round(v.h * +scale * dpr), w = Math.round(h * v.w / v.h);
       const c2 = document.createElement('canvas'); c2.width = w; c2.height = h;
-      withRenderSize(w, h, () => { renderAt(simT); c2.getContext('2d').drawImage(canvas, 0, 0); });
+      withRenderSize(w, h, () => { renderAt(simT, 2); c2.getContext('2d').drawImage(canvas, 0, 0); });
       renderAt(simT);
       return canvasToBlob(c2, type, q);
     }
@@ -1883,12 +3701,15 @@
     catch (e) { if (e && e.name === 'AbortError') return 'cancelled'; return null; }
   }
   const pendingSaves = new Map();
-  function saveViaPlugin(name, blob) {
+  const SAVE_WAIT_MS = 150000;       // as long as the plugin waits for the user to answer OrcaSlicer's prompts (src/plugin.py: SAVE_GATE_TRIES), and a little more
+  function saveViaPlugin(name, blob, dir) {
     return new Promise(async (resolve, reject) => {
       const id = 'x' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
-      pendingSaves.set(id, { resolve, reject });
+      const entry = { resolve, reject, timer: 0, arm: null };
+      entry.arm = (ms) => { clearTimeout(entry.timer); entry.timer = setTimeout(() => { if (pendingSaves.has(id)) { pendingSaves.delete(id); reject(new Error('The plugin did not answer.')); } }, ms); };
+      pendingSaves.set(id, entry);
       const buf = new Uint8Array(await blob.arrayBuffer()), CH = 384 * 1024, n = Math.max(1, Math.ceil(buf.length / CH));
-      send({ cmd: 'save_begin', id, name, size: buf.length, chunks: n });
+      send({ cmd: 'save_begin', id, name, size: buf.length, chunks: n, dir: dir || undefined });
       for (let i = 0; i < n; i++) {
         let bin = ''; const part = buf.subarray(i * CH, (i + 1) * CH);
         for (let j = 0; j < part.length; j += 0x8000) bin += String.fromCharCode.apply(null, part.subarray(j, j + 0x8000));
@@ -1896,20 +3717,20 @@
         if (i % 4 === 3) { progress((i + 1) / n, 'Saving…'); await sleep0(); }
       }
       send({ cmd: 'save_end', id });
-      setTimeout(() => { if (pendingSaves.has(id)) { pendingSaves.delete(id); reject(new Error('The plugin did not answer.')); } }, 30000);
+      entry.arm(30000);
     });
   }
   function onSaved(msg) {
     const p = pendingSaves.get(msg.id); if (!p) return;
-    pendingSaves.delete(msg.id);
-    if (msg.ok) p.resolve(msg.path); else p.reject(new Error(msg.error || 'Could not save the file.'));
+    pendingSaves.delete(msg.id); clearTimeout(p.timer);
+    if (msg.ok) p.resolve(msg); else p.reject(new Error(msg.error || 'Could not save the file.'));
   }
-  async function deliver(blob, name, handle) {
+  async function deliver(blob, name, handle, dir) {
     if (handle && handle !== 'cancelled') {
       const w = await handle.createWritable(); await w.write(blob); await w.close();
       return 'Saved ' + handle.name;
     }
-    if (host) { const path = await saveViaPlugin(name, blob); X.savedPath = path; return 'Saved to ' + path; }
+    if (host) { const m = await saveViaPlugin(name, blob, dir); X.savedPath = m.path; return 'Saved to ' + m.path + (m.note ? ' (' + m.note + ')' : ''); }
     const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name;
     document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
     return 'Downloaded ' + name;
@@ -1972,8 +3793,9 @@
     setTimeout(() => { xs('xCopy').textContent = 'Copy path'; }, 1600);
   };
 
-  window.PlaybackApp = { loadText, seek, setPlaying, get job() { return job; }, get time() { return simT; },
-                         setPrefs(p) { Object.assign(prefs, p); syncOptionUI(); if (job) { if ("lines" in p) buildPaths(); else rebuildObjects(); computeColors(); if (R.main.userData.thin) R.main.geometry.attributes.color.needsUpdate = true; else R.main.geometry.setColors(R.col); updateScene(true); updateHud(); } },
+  window.PlaybackApp = { _stops() { return stops.slice(); }, _leaveGrace(ms) { if (ms !== undefined) leaveGraceMs = ms; return leaveGraceMs; }, loadText, seek, setPlaying, live, liveSet, dbg, dbgSave, onLeave, onReturn, toast, openReport, reportText, get away() { return away; },
+                         get looping() { return !!rafId; }, get pendingSent() { return pendingSent; }, get job() { return job; }, get time() { return simT; },
+                         setPrefs(p) { Object.assign(prefs, p); syncOptionUI(); if ('aa' in p || 'soften' in p || 'softenMode' in p) aaChanged(); if (job) { if ("lines" in p) buildPaths(); else rebuildObjects(); computeColors(); if (R.main.userData.thin) R.main.geometry.attributes.color.needsUpdate = true; else R.main.geometry.setColors(R.col); updateScene(true); updateHud(); } },
                          frame, onHostMessage,
                          // tests: camera state and the screen position of a bed point
                          _pick(x, y) { const r = canvas.getBoundingClientRect(); const rc = new THREE.Raycaster();
@@ -1982,6 +3804,30 @@
                          _export: X, _runExport: runExport, _openExport: openExport,
                          _exportPlan() { return exportPlan(); },
                          _capture(what, fmt, scale) { return captureImage(what, fmt, scale); },
+                         _applyTheme() { applyTheme(); },
+                         _aa() { return { mode: aaMode(), shown: AA.shown, step: AA.step, refine: AA_REFINE, draws: AA.draws, refines: AA.refines, scale: AA.scale, w: AA.w, h: AA.h, samples: AA.samples, attrAA: AA.attrAA, maxSamples: AA.maxSamples, webgl2: AA.webgl2, accHalf: AA.accHalf, targets: AA.targets.size, acc: !!AA.acc, soften: softenUniform.value, softenMode: softenMode(), pixelScale: pixelScaleUniform.value, note: $('aaNote').textContent }; },
+                         _draw(q) { drawScene(q); dirty = false; },
+                         _view() { return { saved: savedView(), start: startView(), shift: pipShiftW.toArray(), box: job ? printBox() : null, pip: (() => { const cr = canvas.getBoundingClientRect(), pr = pipEl.getBoundingClientRect(); return [pr.left - cr.left, pr.top - cr.top, pr.right - cr.left, pr.bottom - cr.top]; })() }; },
+                         _viewSave: viewSave, _viewClear: viewClear, _pipAvoid: pipAvoid,
+                         _learnFlush(why) { learnFlush(why || 'test'); }, _retime() { retimeJob(); },
+                         _bgl() { return { busy: bgl.busy, mode: bgl.mode, last: bgl.last, log: bgl.log.slice(), asked: bgl.asked, timer: !!bgl.timer }; }, _bgKick: bgKick,
+                         _cs() { return { reading: !!cs.ctl, records: cs.records, bytes: cs.bytes, failed: cs.failed, url: cs.url }; },
+                         _vid() { return { drawn: vid.drawn, fed: vid.fed, dropped: vid.dropped, errors: vid.errors, last: vid.last, codec: vid.codec, on: !!vid.dec, w: $('pipVid').width, h: $('pipVid').height, shown: !$('pipVid').hidden }; },
+                         _viewLit() { return ['vIso', 'vTop', 'vFront', 'vMine', 'vCam'].filter((id) => $(id).classList.contains('on')); },
+                         _camView() { const cr = canvas.getBoundingClientRect(); return { on: camV.on, enabled: controls.enabled, fov: camera.fov, aspect: camera.aspect, slides: camV.slides, canvas: [cr.width, cr.height], btn: $('vCam').classList.contains('on'), untouched: camViewUntouched(), outline: !!document.getElementById('camFrame') }; },
+                         _past() { const cnt = (o) => (o ? (o.userData.thin ? o.geometry.drawRange.count / 2 : o.geometry.instanceCount) : 0),
+                                         info = (o, wanted, shown) => ({ wanted: wanted, shown: shown, built: !!o, visible: !!(o && o.visible), count: cnt(o), c0: o ? o.userData.c0 : null, glass: !!(o && o.material.transparent), alpha: o ? o.material.opacity : null, writes: !!(o && o.material.depthWrite),
+                                                                                         res: o && o.material.resolution ? o.material.resolution.toArray() : null, lw: o && o.material.linewidth !== undefined ? o.material.linewidth : null });
+                                   return { wanted: pastWanted(), shown: R.pastShown, total: R.shell ? R.shell.count : 0, visible: !!(R.past && R.past.visible), look: pastLook(), built: !!R.past, c0: R.past ? R.pastC0 : null, count: cnt(R.past), glass: !!(R.past && R.past.material.transparent),
+                                            support: R.sup ? R.sup.count : 0, main: R.main && R.main.material.resolution ? { res: R.main.material.resolution.toArray(), lw: R.main.material.linewidth } : null, sup: info(R.pastSup, pastSupWanted(), R.pastSupShown), ahead: info(R.ahead, aheadWanted(), R.aheadShown) }; },
+                         _lineZ(which) { const o = which === 'ahead' ? R.ahead : which === 'sup' ? R.pastSup : R.past; if (!o) return null;      // tests: the heights of the lines shown by an object
+                                         const thin = o.userData.thin, n = thin ? o.geometry.drawRange.count / 2 : o.geometry.instanceCount, a = thin ? o.geometry.attributes.position.array : o.geometry.attributes.instanceStart.data.array;
+                                         let lo = Infinity, hi = -Infinity; for (let i = 0; i < n; i++) for (const q of [2, 5]) { const z = a[i * 6 + q]; if (z < lo) lo = z; if (z > hi) hi = z; }
+                                         return { n, lo, hi }; },
+                         _noShell(on) { if (on && !R.shellSave) { R.shellSave = R.shell; R.shell = { keep: new Uint8Array(R.segMove.length), before: new Uint32Array(R.segMove.length + 1), count: 0 }; }
+                                        else if (!on && R.shellSave) { R.shell = R.shellSave; R.shellSave = null; }
+                                        R.pastDirty = true; if (job) updateScene(true); },          // tests: a print with no shell lines in it
+                         _shadow() { return { total: R.shadowTotal, clipZ: R.shadowClip, shown: R.shadowShown, built: !!R.shadow, state: R.modelState, key: R.modelKey, tool: R.modelTool }; },
                          _cam() { const d = controls.target.clone().sub(camera.position); return { pos: camera.position.toArray(), posBed: camera.position.clone().sub(bedGroup.position).toArray(), dist: d.length(), dir: d.normalize().toArray(), up: new THREE.Vector3().setFromMatrixColumn(camera.matrix, 1).toArray(), pivot: controls._pivot().sub(bedGroup.position).toArray() }; },
                          _project(pt) { camera.updateMatrixWorld(); const v = new THREE.Vector3(pt[0], pt[1], pt[2]).add(bedGroup.position).project(camera); const r = canvas.getBoundingClientRect();
                                         return [r.left + (v.x + 1) / 2 * r.width, r.top + (1 - v.y) / 2 * r.height]; },

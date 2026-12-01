@@ -25,7 +25,7 @@ def slice_(src, name):
     page_cap.on_lifecycle_event(orca.LifecycleEvent.SlicingJobComplete, types.SimpleNamespace(code=orca.LifecycleEvtCode.Ok))
 def vis(pg, hidden):
     pg.evaluate("h=>{window.__hidden=h;document.dispatchEvent(new Event('visibilitychange'))}", hidden)
-state = "()=>({job: PlaybackApp.job ? PlaybackApp.job.moves : null, name: document.getElementById('fileName').textContent, prompt: !document.getElementById('newSlice').hidden})"
+state = "()=>({job: PlaybackApp.job ? PlaybackApp.job.moves : null, name: document.getElementById('fileName').textContent, prompt: !!document.getElementById('newSlice')})"
 with sync_playwright() as p:
     b=p.chromium.launch(args=["--use-gl=swiftshader","--enable-webgl","--ignore-gpu-blocklist"])
     pg=b.new_page(viewport={'width':1300,'height':800})
@@ -44,14 +44,13 @@ with sync_playwright() as p:
     vis(pg, True); pump(pg, 200)
     print('4 leaving tab pauses: playing =', pg.evaluate("()=>document.querySelector('#playIco rect')!==null"))
     slice_('marlin.gcode','Cylinder_B'); pump(pg, 4000); vis(pg, False); pump(pg, 1500)
-    print('5 new slice, already loaded -> asks:', pg.evaluate(state))
-    pg.screenshot(path='shots/n1_prompt.png')
-    pg.click('#nsKeep'); pump(pg, 300); print('6 keep current:', pg.evaluate(state))
+    st5 = pg.evaluate(state); print('5 new slice, already loaded -> nothing changes, nothing asked:', st5)
+    assert st5['name'] == 'Cylinder_A' and st5['prompt'] is False, st5
     vis(pg, True); pump(pg, 200); vis(pg, False); pump(pg, 1500)
-    print('7 same slice not asked again:', pg.evaluate(state))
+    st7 = pg.evaluate(state); print('7 still nothing asked:', st7); assert st7['name'] == 'Cylinder_A' and st7['prompt'] is False, st7
     slice_('marlin.gcode','Cylinder_C'); pump(pg, 4000); vis(pg, True); pump(pg,200); vis(pg, False); pump(pg, 1500)
-    print('8 newer slice -> asks again:', pg.evaluate(state))
-    pg.click('#nsLoad'); pump(pg, 5000); print('9 load it:', pg.evaluate(state))
+    st8 = pg.evaluate(state); print('8 newer slice -> still nothing asked:', st8); assert st8['name'] == 'Cylinder_A' and st8['prompt'] is False, st8
+    pg.click('#btnLatest'); pump(pg, 5000); st9 = pg.evaluate(state); print('9 the button loads the newest slice:', st9); assert st9['name'] == 'Cylinder_C', st9
     pg.evaluate("()=>PlaybackApp.seek(PlaybackApp.job.total*0.6)"); pump(pg, 300)
     pg.screenshot(path='shots/n2_tube.png')
     for sh in ['layers','height','flat']:

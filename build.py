@@ -2,10 +2,43 @@
 
   npm install                -> fetches three.js r147 into node_modules/
   python build.py            -> dist/playback.html (standalone) and dist/orca_playback.py (plugin)
+  python build.py --local    -> dist/orca_playback_local.py only: the same plugin under its own name
+                                ("Real-time G-code Monitor Local", tab "Playback Local"), so it can be installed
+                                next to the published one and told apart from it
 """
+import argparse
 import base64
 import pathlib
+import sys
 import zlib
+
+_args = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+_args.add_argument("--local", action="store_true", help="build the separately named local copy of the plugin")
+ARGS = _args.parse_args()
+VARIANT_ID = "local" if ARGS.local else ""            # shows up in the page (preferences key, about line)
+VARIANT_LABEL = " Local" if ARGS.local else ""        # appended to the plugin, tab and capture names
+# A local build carries a build number so it is easy to recognise. The number is written by hand in src/local_build.txt, next to the
+# version in src/changelog.json, and is raised whenever the code changes. Building only READS it: compiling never changes it, so
+# building twice gives the same number and the number always says which state of the code a build is.
+BUILD_FILE = pathlib.Path(__file__).parent / "src" / "local_build.txt"
+
+
+def _build_number():
+    try:
+        lines = [ln.strip() for ln in BUILD_FILE.read_text(encoding="utf-8").splitlines()]
+    except OSError as exc:
+        sys.exit(f"build.py --local needs the build number in {BUILD_FILE} ({exc})")
+    for ln in lines:
+        if ln and not ln.startswith("#"):
+            if ln.isdigit() and int(ln) > 0:
+                return str(int(ln))
+            break
+    sys.exit(f"{BUILD_FILE} must hold the build number: a whole number above 0 on a line of its own (lines starting with # are notes)")
+
+
+BUILD = _build_number() if ARGS.local else ""
+VARIANT_NOTE = (" Local build: also follows a running print on a Bambu Lab printer (Live). Build " + BUILD + "." if ARGS.local else "")
+OUT_NAME = "orca_playback_local.py" if ARGS.local else "orca_playback.py"
 
 ROOT = pathlib.Path(__file__).parent
 SRC = ROOT / "src"
@@ -53,7 +86,7 @@ encoders = "\n;\n".join(ENCODER_LIBS)
 assert "</script" not in encoders.lower(), "encoders contain a closing script tag"
 import json as _json
 core = (SRC / "core.js").read_text(encoding="utf-8")
-core = "window.PLAYBACK_ABOUT = " + _json.dumps(_json.loads((SRC / "changelog.json").read_text(encoding="utf-8")), ensure_ascii=False) + ";\n" + core
+core = "window.PLAYBACK_VARIANT = " + _json.dumps(VARIANT_ID) + ";\nwindow.PLAYBACK_BUILD = " + _json.dumps(BUILD) + ";\nwindow.PLAYBACK_ABOUT = " + _json.dumps(_json.loads((SRC / "changelog.json").read_text(encoding="utf-8")), ensure_ascii=False) + ";\n" + core
 app = (SRC / "app.js").read_text(encoding="utf-8")
 page = (SRC / "page.html").read_text(encoding="utf-8")
 
@@ -67,7 +100,8 @@ def assemble(vendor_js):
                 .replace("/*@@APP@@*/", app))
 
 
-(DIST / "playback.html").write_text(assemble(vendor + "\n;\n" + encoders), encoding="utf-8")
+if not ARGS.local:
+    (DIST / "playback.html").write_text(assemble(vendor + "\n;\n" + encoders), encoding="utf-8")
 
 # ---- plugin: the page template and app code stay readable; three.js ships compressed
 template = page.replace("/*@@CORE@@*/", core).replace("/*@@APP@@*/", app)
@@ -85,10 +119,14 @@ log = json.loads((SRC / "changelog.json").read_text(encoding="utf-8"))
 log_text = "\n".join(f"{e['version']} ({e['date']})\n" + "\n".join(f"  - {c}" for c in e["changes"]) for e in log["entries"])
 plugin = (SRC / "plugin.py").read_text(encoding="utf-8")
 plugin = (plugin.replace("@@VERSION@@", log["version"])
+                .replace("@@VARIANT@@", VARIANT_LABEL)
+                .replace("@@DESC_TAIL@@", VARIANT_NOTE)
+                .replace("@@BUILD@@", BUILD)
                 .replace("@@CHANGELOG_TEXT@@", log_text)
                 .replace("@@CHANGELOG_JSON@@", json.dumps(log, ensure_ascii=False, indent=1)))
 plugin = plugin.replace("@@PAGE_TEMPLATE@@", template).replace("@@VENDOR_B64@@", vendor_wrapped).replace("@@ENCODERS_B64@@", enc_wrapped)
-out = DIST / "orca_playback.py"
+out = DIST / OUT_NAME
 out.write_text(plugin, encoding="utf-8")
-print("wrote", DIST / "playback.html", (DIST / "playback.html").stat().st_size, "bytes")
-print("wrote", out, out.stat().st_size, "bytes; its page is", page_bytes, "bytes (limit 2 MB)")
+if not ARGS.local:
+    print("wrote", DIST / "playback.html", (DIST / "playback.html").stat().st_size, "bytes")
+print("wrote", out, out.stat().st_size, "bytes; its page is", page_bytes, "bytes (limit 2 MB)" + ("; local build number " + BUILD if ARGS.local else ""))

@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Real G-code Playback</title>
+<title>Real-time G-code Monitor</title>
 <style>
 :root {
   --bg: var(--orca-bg, #1e2023); --fg: var(--orca-fg, #e6e8ea); --muted: var(--orca-muted, #98a0a8);
@@ -31,12 +31,30 @@ svg { display: block; }
 .muted { color: var(--muted); }
 
 #app { position: absolute; inset: 0; display: flex; flex-direction: column; }
-#top { flex: none; display: flex; align-items: center; gap: 6px; padding: 7px 10px; border-bottom: 1px solid var(--border);
-       background: var(--panel); flex-wrap: wrap; user-select: none; }
-#file { display: flex; flex-direction: column; min-width: 0; max-width: 34ch; margin: 0 4px; }
+/* One row, always: the buttons for the view stay at the right whatever the width. What is said on the left (the file, how it was timed, what the
+   printer is doing) gives way instead: it is cut off with an ellipsis and read in full by pointing at it (or clicking it, which keeps it up). */
+#top { flex: none; display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-bottom: 1px solid var(--border);
+       background: var(--panel); flex-wrap: nowrap; user-select: none; }
+#topL { display: flex; align-items: center; gap: 6px; flex: 1 1 0; min-width: 0; overflow: hidden; padding: 3px; margin: -3px; }
+#topL > button, #topL > input { flex: none; }
+#topR { display: flex; align-items: center; gap: 6px; flex: none; }
+#plateSel { flex: 0 1 auto; min-width: 6ch; max-width: 22ch; text-overflow: ellipsis; }
+#prnSel { flex: 0 1 auto; min-width: 6ch; max-width: 16ch; text-overflow: ellipsis; }
+/* what gives way first when there is not room: the file, then how it was timed, then what the printer is doing */
+#file { display: flex; flex-direction: column; flex: 0 100 auto; min-width: 9ch; max-width: 34ch; margin: 0 4px; cursor: default; }
 #file b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #file span { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .badge { font-size: 10.5px; padding: 1px 7px; border-radius: 99px; background: var(--surface-2); color: var(--muted); }
+#timingBadge, #liveBadge { min-width: 9ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: default; }
+#timingBadge { flex: 0 10 auto; }
+#liveBadge { flex: 0 1 auto; }
+#topMore { flex: none; padding: 3px 5px; }                                          /* it is at the right with the buttons, which always keep their place; its own place is kept (it just is not seen) while nothing is cut off, so showing it moves nothing */
+#topMore.idle { visibility: hidden; }
+#topTip { position: fixed; z-index: 30; max-width: min(560px, calc(100vw - 16px)); box-sizing: border-box; padding: 7px 10px; border-radius: 8px; font-size: 12px; line-height: 1.4;
+          background: var(--panel); color: var(--fg); border: 1px solid var(--border); box-shadow: 0 6px 22px rgba(0,0,0,.35); overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+#topTip[hidden] { display: none; }
+#topTip b { display: block; font-weight: 600; }
+#topTip .tipSub { color: var(--muted); font-size: 11px; margin-top: 2px; white-space: pre-line; }
 .badge.ok { background: color-mix(in srgb, var(--accent) 22%, transparent); color: var(--fg); }
 .grow { flex: 1; }
 .group { display: flex; gap: 4px; align-items: center; }
@@ -46,8 +64,11 @@ label.inline { display: inline-flex; align-items: center; gap: 5px; color: var(-
 #gl { position: absolute; inset: 0; width: 100%; height: 100%; display: block; outline: none; }
 .overlay { position: absolute; pointer-events: none; }
 #hud { left: 10px; top: 10px; background: var(--glass); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
-       border: 1px solid var(--border); border-radius: 10px; padding: 9px 12px; min-width: 250px; pointer-events: auto; }
-#hud .t { font: 600 20px/1.1 var(--mono); letter-spacing: -.01em; }
+       border: 1px solid var(--border); border-radius: 10px; padding: 9px 12px; pointer-events: auto;
+       width: 260px; max-width: calc(100% - 20px); box-sizing: border-box;          /* the same width whatever the G-code line shows (the details need about 250px; a long line is cut off) */
+       transition: width .28s cubic-bezier(.2,.7,.3,1); }
+#hud.codeOpen { width: 466px; }                                                    /* with the G-code listing open: its 440px and the box's padding */
+#hud .t { font: 600 20px/1.1 var(--mono); letter-spacing: -.01em; cursor: pointer; }
 #hud .t small { font-size: 12px; color: var(--muted); font-weight: 400; }
 #hud table { border-collapse: collapse; margin-top: 7px; font-size: 12px; }
 #hud td { padding: 1.5px 0; vertical-align: baseline; }
@@ -55,7 +76,7 @@ label.inline { display: inline-flex; align-items: center; gap: 5px; color: var(-
 #hud td.v { font-family: var(--mono); font-size: 11.5px; }
 #hud .dot { display: inline-block; width: 9px; height: 9px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; border: 1px solid rgba(0,0,0,.25); }
 #hud .srcRow { display: flex; align-items: center; gap: 6px; margin-top: 7px; }
-#hud .src { flex: 1; font: 11px/1.35 var(--mono); color: var(--muted); max-width: 330px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#hud .src { flex: 1; min-width: 0; font: 11px/1.35 var(--mono); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #codeToggle { padding: 3px 5px; border-radius: 6px; }
 #codeToggle svg { transition: transform .22s ease; }
 #codeToggle[aria-expanded="true"] svg { transform: rotate(180deg); }
@@ -84,9 +105,42 @@ label.inline { display: inline-flex; align-items: center; gap: 5px; color: var(-
 #codeRows .k { color: #5fb3ff; font-weight: 600; }
 #codeRows .km { color: #e0a85a; font-weight: 600; }
 #codeRows .a { color: #7fd0a8; }
-@media (prefers-reduced-motion: reduce) { #codePanel, #codeToggle svg { transition: none; } }
-#hud .bar { height: 4px; border-radius: 3px; background: var(--surface-2); margin-top: 3px; overflow: hidden; width: 120px; display: inline-block; vertical-align: middle; margin-left: 6px; }
-#hud .bar i { display: block; height: 100%; background: var(--accent); width: 0; }
+@media (prefers-reduced-motion: reduce) { #hud, #codePanel, #codeToggle svg { transition: none; } }
+/* the layer, large and in the accent colour, so it can be picked out at a glance */
+#hud .layerBox { display: flex; align-items: baseline; gap: 10px; margin-top: 9px; }
+#hud .layerBox .lk { color: var(--muted); font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; }
+#hud .layerBox .lv { font-family: var(--mono); white-space: nowrap; }
+#hud .layerBox .lv b { font-size: 30px; line-height: 1; font-weight: 700; color: var(--accent); letter-spacing: -.02em; }
+#hud .layerBox .lv .of { font-size: 15px; color: var(--muted); }
+#hud .layerBar { height: 5px; border-radius: 3px; background: var(--surface-2); margin-top: 6px; overflow: hidden; }
+#hud .layerBar i { display: block; height: 100%; background: var(--accent); width: 0; }
+/* the filament change card (bottom centre of the view, above the timeline) and the big printer error overlay */
+#chg { left: 50%; bottom: 56px; transform: translateX(-50%); width: 360px; max-width: calc(100% - 560px); min-width: 260px; box-sizing: border-box;
+       background: var(--glass); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); border: 1px solid var(--border);
+       border-radius: 10px; padding: 8px 12px 9px; }
+#chg[hidden] { display: none; }
+#chg .cTop { display: flex; align-items: center; gap: 7px; font-size: 12px; }
+#chg .cTop b { font-weight: 650; }
+#chg .sw { width: 14px; height: 14px; border-radius: 4px; border: 1px solid rgba(0,0,0,.35); flex: none; }
+#chg .arr { color: var(--muted); }
+#chg .cPhase { font-size: 15px; font-weight: 650; margin-top: 5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#chg .cBar { position: relative; display: flex; height: 7px; border-radius: 4px; overflow: hidden; margin-top: 6px; background: var(--surface-2); }
+#chg .cBar i { display: block; height: 100%; opacity: .45; }
+#chg .cFill { position: absolute; left: 0; top: 0; bottom: 0; width: 0; border-right: 2px solid var(--fg); background: rgba(255,255,255,.18); }
+#chg .cFoot { display: flex; justify-content: flex-end; font: 11px/1.2 var(--mono); color: var(--muted); margin-top: 4px; }
+#alarm { inset: 0; display: grid; place-items: center; background: color-mix(in srgb, var(--bad) 22%, transparent);
+         box-shadow: inset 0 0 0 7px var(--bad); animation: alarmPulse 1.4s ease-in-out infinite; }
+#alarm[hidden] { display: none; }
+#alarm .aCard { pointer-events: auto; background: var(--panel); border: 3px solid var(--bad); border-radius: 18px; padding: 22px 34px 20px;
+                width: min(560px, calc(100% - 60px)); box-sizing: border-box; text-align: center; box-shadow: 0 12px 48px rgba(0,0,0,.5); }
+#alarm .aIcon { width: 66px; height: 66px; border-radius: 50%; background: var(--bad); color: #fff; font: 800 46px/66px var(--sans, system-ui); margin: 0 auto 8px; }
+#alarm .aHead { font-size: 34px; line-height: 1.1; font-weight: 800; color: var(--bad); letter-spacing: -.01em; }
+#alarm .aLines { white-space: pre-line; font-size: 15px; margin-top: 10px; color: var(--fg); }
+#alarm .aCodes { white-space: pre-line; font: 600 15px/1.4 var(--mono); margin-top: 10px; padding: 6px 10px; border-radius: 8px; background: var(--surface-2); word-break: break-word; }
+#alarm .aCodes[hidden] { display: none; }
+#alarm .aFoot { margin-top: 16px; }
+@keyframes alarmPulse { 0%, 100% { background: color-mix(in srgb, var(--bad) 14%, transparent); } 50% { background: color-mix(in srgb, var(--bad) 30%, transparent); } }
+@media (prefers-reduced-motion: reduce) { #alarm { animation: none; } }
 #legend { right: 10px; bottom: 10px; background: var(--glass); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
           border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; font-size: 11.5px; max-height: 60%; overflow: auto; pointer-events: auto; }
 #legend h4 { margin: 0 0 5px; font-size: 11px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
@@ -99,6 +153,7 @@ label.inline { display: inline-flex; align-items: center; gap: 5px; color: var(-
 #viewbtns { right: 10px; top: 10px; display: flex; flex-direction: column; gap: 4px; pointer-events: auto; }
 #viewbtns button { background: var(--glass); border: 1px solid var(--border); backdrop-filter: blur(8px); justify-content: center; min-width: 34px; font-size: 11px; }
 #viewbtns button.on { border-color: var(--accent); }
+/* the outline of the camera's picture in the Cam view, and the rest of the window a little darker */
 
 #empty { inset: 0; display: grid; place-items: center; pointer-events: auto; background: var(--bg); overflow: auto; }
 #empty .box { width: 100%; max-width: 520px; box-sizing: border-box; text-align: center; padding: 26px; }
@@ -122,18 +177,21 @@ label.inline { display: inline-flex; align-items: center; gap: 5px; color: var(-
 #toast { left: 50%; bottom: 14px; transform: translateX(-50%); background: var(--panel); border: 1px solid var(--border);
          border-radius: 9px; padding: 7px 13px; opacity: 0; transition: opacity .2s; max-width: 70%; }
 #toast.show { opacity: 1; }
-#toast.err { border-color: var(--bad); }
-#newSlice { left: 50%; top: 10px; transform: translateX(-50%); z-index: 4; pointer-events: auto; display: flex; align-items: center; gap: 10px;
-            background: var(--panel); border: 1px solid var(--accent); border-radius: 10px; padding: 7px 8px 7px 12px;
-            box-shadow: 0 10px 28px rgba(0,0,0,.35); white-space: nowrap; }
-#newSlice[hidden] { display: none; }
-#optPanel { right: 10px; top: 8px; z-index: 5; pointer-events: auto; background: var(--panel); border: 1px solid var(--border);
+#toast.err { border-color: var(--bad); pointer-events: auto; cursor: pointer; }
+#toast.err::after { content: '  \00b7  click for a report'; color: var(--muted); }
+#optPanel { right: 10px; top: 8px; z-index: 8; pointer-events: auto; background: var(--panel); border: 1px solid var(--border);
             border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 9px; width: 290px;
             box-shadow: 0 10px 28px rgba(0,0,0,.35); }
 #optPanel[hidden] { display: none; }
 #optPanel label { display: flex; flex-direction: column; gap: 4px; font-size: 11.5px; color: var(--muted); }
 #optPanel label.check { flex-direction: row; align-items: center; gap: 7px; color: var(--fg); font-size: 12px; }
 #optPanel select { width: 100%; }
+#optPanel input[type=number] { width: 100%; box-sizing: border-box; background: var(--bg); color: var(--fg); border: 1px solid var(--border); border-radius: 7px; padding: 4px 7px; font-family: var(--mono); font-size: 11px; }
+#optPanel details summary { cursor: pointer; font-size: 11.5px; color: var(--muted); }
+#optPanel details[open] summary { color: var(--fg); }
+#optPanel .camGrid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 8px; margin-top: 6px; }
+#optPanel input[type=text] { width: 100%; box-sizing: border-box; background: var(--bg); color: var(--fg); border: 1px solid var(--border); border-radius: 7px; padding: 4px 7px; font-family: var(--mono); font-size: 11px; }
+#optPanel .optNote { font-size: 10.5px; line-height: 1.35; color: var(--muted); margin-top: -4px; max-width: 250px; }
 #optPanel { max-height: calc(100% - 20px); overflow-y: auto; }
 #flagList { display: flex; flex-direction: column; gap: 6px; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); padding: 8px 0; }
 #flagList[hidden] { display: none; }
@@ -205,12 +263,85 @@ kbd { font: 10.5px var(--mono); background: var(--surface-2); border-radius: 4px
 #expDlg .pathRow code { flex: 1; min-width: 0; font: 11px/1.35 var(--mono); word-break: break-all; user-select: text; }
 #expDlg .pathRow code[hidden], #expDlg .pathRow button[hidden] { display: none; }
 #expBtn svg { vertical-align: -1px; }
+
+/* live follow */
+#liveBtn[hidden], #liveCfg[hidden], #camBtn[hidden] { display: none; }
+#liveBtn .ldot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+#liveBtn.on .ldot { background: #e5484d; animation: livePulse 1.6s infinite; }
+@keyframes livePulse { 0% { box-shadow: 0 0 0 0 rgba(229,72,77,.55); } 70% { box-shadow: 0 0 0 7px rgba(229,72,77,0); } 100% { box-shadow: 0 0 0 0 rgba(229,72,77,0); } }
+#liveBadge.warn { background: color-mix(in srgb, var(--warn) 28%, transparent); color: var(--fg); }
+#liveBadge.bad { background: color-mix(in srgb, var(--bad) 28%, transparent); color: var(--fg); }
+#liveBadge[hidden] { display: none; }
+#liveDlg, #repDlg { inset: 0; z-index: 20; display: grid; place-items: center; pointer-events: auto;
+           background: color-mix(in srgb, var(--bg) 55%, transparent); }
+#liveDlg[hidden], #repDlg[hidden] { display: none; }
+#repDlg .box { width: min(760px, calc(100% - 32px)); background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
+               box-shadow: 0 12px 40px rgba(0,0,0,.35); padding: 12px 14px; }
+#repDlg .head { display: flex; align-items: center; gap: 10px; margin-bottom: 4px; }
+#repDlg .head b { font-size: 13.5px; margin-right: auto; }
+#repDlg p { margin: 6px 0 8px; color: var(--muted); font-size: 11.5px; line-height: 1.5; }
+#repDlg textarea { width: 100%; height: min(52vh, 420px); box-sizing: border-box; resize: vertical; background: var(--bg); color: var(--fg);
+                   border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font-family: var(--mono); font-size: 11px; line-height: 1.45; }
+#repDlg .foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
+#liveDlg[hidden] { display: none; }
+#liveDlg .box { width: min(400px, calc(100% - 32px)); background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
+                box-shadow: 0 12px 40px rgba(0,0,0,.35); padding: 12px 14px; }
+#liveDlg .head { display: flex; align-items: center; gap: 10px; margin-bottom: 4px; }
+#liveDlg .head b { font-size: 13.5px; margin-right: auto; }
+#liveDlg p { margin: 6px 0 10px; color: var(--muted); font-size: 11.5px; line-height: 1.5; }
+#liveDlg .row { display: flex; align-items: center; gap: 10px; margin: 7px 0; }
+#liveDlg .row .k { flex: none; width: 96px; color: var(--muted); }
+#liveDlg .row input { flex: 1; min-width: 0; background: var(--bg); border: 1px solid var(--border); border-radius: 7px; padding: 5px 8px; font-family: var(--mono); }
+#liveDlg .err { color: var(--bad); font-size: 11.5px; min-height: 1.4em; margin-top: 4px; }
+#liveDlg .foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
+
+/* camera picture-in-picture */
+#pip { z-index: 6; pointer-events: auto; width: 320px; background: #000; border: 1px solid var(--border); border-radius: 10px; overflow: hidden;
+       box-shadow: 0 10px 28px rgba(0,0,0,.45); user-select: none; -webkit-user-select: none; }
+#pip[hidden] { display: none; }
+#pip .pbar { display: flex; align-items: center; gap: 6px; padding: 2px 4px 2px 9px; font-size: 11px; color: #cfd4d8; background: rgba(20,22,24,.94); cursor: move; touch-action: none; }
+#pip .pbar button { padding: 2px 5px; color: #cfd4d8; background: transparent; }
+#pip .pview { position: relative; aspect-ratio: 16 / 9; background: #000; }
+#pip img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; display: block; }
+#pip img:not([src]) { visibility: hidden; }
+#pip canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; display: block; }
+#pip canvas[hidden] { display: none; }
+#pipMsg { position: absolute; inset: 0; display: grid; place-items: center; padding: 10px; text-align: center; color: #c3c9ce; font-size: 11.5px; line-height: 1.4; background: rgba(0,0,0,.55); }
+#pipMsg:empty { display: none; }
+#pipGrip { position: absolute; right: 0; bottom: 0; width: 16px; height: 16px; cursor: nwse-resize; touch-action: none;
+           background: linear-gradient(135deg, transparent 50%, rgba(255,255,255,.6) 50%, rgba(255,255,255,.6) 58%, transparent 58%, transparent 72%, rgba(255,255,255,.6) 72%, rgba(255,255,255,.6) 80%, transparent 80%); }
+
+/* printer status card, next to the layer details while Live is on */
+#prn { top: 10px; right: 58px; width: 240px; box-sizing: border-box; background: var(--glass); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+       border: 1px solid var(--border); border-radius: 10px; padding: 9px 12px; pointer-events: auto; }
+#prn[hidden] { display: none; }
+#prn .k { color: var(--muted); font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; }
+#prn .ps { margin-top: 2px; font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#prn .ps.warn { color: var(--warn); }
+#prn table { border-collapse: collapse; table-layout: fixed; width: 100%; margin-top: 6px; font-size: 12px; }
+#prn td { padding: 1.5px 0; vertical-align: baseline; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#prn td:first-child { width: 80px; color: var(--muted); }
+#prn td.v { font-family: var(--mono); font-size: 11.5px; }
+#prn td.v.heat { color: var(--accent); }
+#prn td.act { color: var(--fg); font-weight: 600; }
+#prn td.v.warn { color: var(--warn); }
+#prn .k2 { margin-top: 9px; display: flex; justify-content: space-between; }
+#rRec { color: var(--warn); visibility: hidden; letter-spacing: .04em; }
+#rSpark { display: block; width: 100%; height: 30px; margin-top: 5px; }
+#rSpark line { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 3 3; opacity: .7; vector-effect: non-scaling-stroke; }
+#rSpark polyline { fill: none; stroke: var(--accent); stroke-width: 1.5; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+/* while a box is being dragged or resized nothing may be selected, wherever the pointer goes */
+html.dragging, html.dragging * { user-select: none !important; -webkit-user-select: none !important; }
+/* local builds say when they were made, in the corner of the view */
+#buildTag { left: 10px; bottom: 8px; font-size: 10.5px; color: var(--muted); opacity: .85; pointer-events: none; user-select: none; -webkit-user-select: none; }
+#buildTag[hidden] { display: none; }
 </style>
 </head>
 <body>
 <div id="app">
   <div id="top">
-    <button id="btnLatest" class="primary" title="Load the G-code OrcaSlicer produced for the last slice">
+    <div id="topL">
+    <button id="btnLatest" class="primary" title="Load the newest slice, to look at it (the tab otherwise keeps showing the print you last sent to the printer)">
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 4v5h-5"/></svg>
       Latest slice</button>
     <button id="btnOpen" title="Open a .gcode or .gcode.3mf file">
@@ -220,7 +351,18 @@ kbd { font: 10.5px var(--mono); background: var(--surface-2); border-radius: 4px
     <select id="plateSel" title="Plate" hidden></select>
     <div id="file"><b id="fileName">No G-code loaded</b><span id="fileInfo">Slice a plate, then press Latest slice</span></div>
     <span id="timingBadge" class="badge" hidden></span>
-    <div class="grow"></div>
+    <select id="prnSel" title="The printer Live and the camera follow" hidden></select>
+    <button id="liveBtn" title="Follow the print running on your printer"><span class="ldot"></span>Live</button>
+    <button id="liveCfg" class="icon" title="Live printer settings" aria-label="Live printer settings">
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
+    <button id="camBtn" title="Show the printer's camera over the view (V)">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 7l-7 5 7 5z"/><rect x="1" y="5" width="15" height="14" rx="2"/></svg>
+      Camera</button>
+    <span id="liveBadge" class="badge" hidden></span>
+    </div>
+    <div id="topR">
+    <button id="topMore" class="icon idle" title="Show all of what this bar says" aria-label="Show all of what this bar says" aria-expanded="false">
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9.5"/><path d="M12 11v6"/><path d="M12 7.2v.1"/></svg></button>
     <label class="inline">Color
       <select id="colorSel">
         <option value="feature">Line type</option>
@@ -237,20 +379,24 @@ kbd { font: 10.5px var(--mono); background: var(--surface-2); border-radius: 4px
       <button id="tTravel" title="Show travel moves of the current layer (T)">Travel</button>
       <button id="tLayer" title="Show only the layer being printed (L)">Layer only</button>
       <button id="tFollow" title="Keep the camera on the nozzle (F)">Follow</button>
+      <button id="tFixed" title="Keep the camera, the bed and the print still; only the nozzle moves, even on a bed-slinger (X)">Fixed</button>
       <button id="expBtn" title="Export a video or an image (E)" disabled>
         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M5 21h14"/></svg>
         Export</button>
       <button id="optBtn" title="More options">Options
         <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></button>
     </div>
+    </div>
   </div>
+  <div id="topTip" role="tooltip" hidden></div>
 
   <div id="stage">
     <canvas id="gl" tabindex="0"></canvas>
     <div id="hud" class="overlay" hidden>
-      <div class="t"><span id="hTime">0:00</span> <small>/ <span id="hTotal">0:00</span></small></div>
+      <div class="t" id="hTimer" title="Click to switch between the time passed and the time left"><span id="hTime">0:00</span> <small><span id="hOf">/</span> <span id="hTotal">0:00</span></small></div>
+      <div class="layerBox"><span class="lk">Layer</span><span class="lv" id="hLayer">–</span></div>
+      <div class="layerBar"><i id="hLayerBar"></i></div>
       <table>
-        <tr><td>Layer</td><td class="v"><span id="hLayer">–</span><span class="bar"><i id="hLayerBar"></i></span></td></tr>
         <tr><td>Z</td><td class="v" id="hZ">–</td></tr>
         <tr><td>Line type</td><td id="hFeat">–</td></tr>
         <tr><td>Speed</td><td class="v"><span id="hSpeed">–</span> <span class="muted" id="hSpeedSet"></span></td></tr>
@@ -258,7 +404,7 @@ kbd { font: 10.5px var(--mono); background: var(--surface-2); border-radius: 4px
         <tr><td>Line</td><td class="v" id="hBead" title="Width × height of the line being printed, from the G-code">–</td></tr>
         <tr><td>Accel</td><td class="v" id="hAcc">–</td></tr>
         <tr><td>Filament</td><td id="hTool">–</td></tr>
-        <tr><td>Remaining</td><td class="v" id="hRemain">–</td></tr>
+        <tr><td id="hRemainLbl">Remaining</td><td class="v" id="hRemain">–</td></tr>
       </table>
       <div class="srcRow">
         <button class="icon" id="codeToggle" aria-expanded="false" aria-controls="codePanel" title="Show the G-code (G)">
@@ -276,13 +422,54 @@ kbd { font: 10.5px var(--mono); background: var(--surface-2); border-radius: 4px
         </div>
       </div>
     </div>
+    <div id="prn" class="overlay" hidden>
+      <div class="k">Printer</div>
+      <div class="ps" id="pState">&ndash;</div>
+      <table>
+        <tr><td id="pNozzleL">Nozzle</td><td class="v" id="pNozzle">&ndash;</td></tr>
+        <tr><td id="pNozzle2L">Right nozzle</td><td class="v" id="pNozzle2">&ndash;</td></tr>
+        <tr><td>Bed</td><td class="v" id="pBed">&ndash;</td></tr>
+        <tr><td>Chamber</td><td class="v" id="pChamber">&ndash;</td></tr>
+        <tr><td id="pFanPartL">Part fan</td><td class="v" id="pFanPart">&ndash;</td></tr>
+        <tr><td id="pFanAuxL">Aux fan</td><td class="v" id="pFanAux">&ndash;</td></tr>
+        <tr><td id="pFanRightL">2nd aux fan</td><td class="v" id="pFanRight">&ndash;</td></tr>
+        <tr><td id="pFanChamberL">Chamber fan</td><td class="v" id="pFanChamber">&ndash;</td></tr>
+      </table>
+      <div class="k k2" title="How fast the replay clock runs, and how well it is keeping up with the printer"><span>Replay speed</span><span id="rRec" title="Recording debug data (Options)">&#9679; REC</span></div>
+      <table>
+        <tr title="The printer's speed mode, as a multiple of the speed the G-code's times were made for"><td>Speed mode</td><td class="v" id="rMode">&ndash;</td></tr>
+        <tr title="The correction learned from how fast the printer really moves through the file (1 = the printer runs at its mode's speed)"><td>Learned</td><td class="v" id="rLearn">&ndash;</td></tr>
+        <tr title="Speed mode times learned correction: the multiple of real time the replay is running at"><td>Replay at</td><td class="v" id="rEff">&ndash;</td></tr>
+        <tr id="rErrRow"><td>Error</td><td class="v" id="rErr">&ndash;</td></tr>
+        <tr id="rLineRow"><td>Line no.</td><td class="v" id="rLine">&ndash;</td></tr>
+      </table>
+      <svg id="rSpark" viewBox="0 0 216 30" preserveAspectRatio="none" role="img" aria-label="Replay speed multiplier over the last ten minutes"><title id="rSparkT">The replay's speed multiplier over the last ten minutes appears here once the printer is printing</title><line id="rBase" x1="0" x2="216" y1="15" y2="15"></line><polyline id="rPoly" points=""></polyline></svg>
+    </div>
     <div id="viewbtns" class="overlay" hidden>
       <button id="vIso" title="Isometric view">Iso</button>
       <button id="vTop" title="Top view">Top</button>
       <button id="vFront" title="Front view">Front</button>
+      <button id="vCam" title="The view from your printer's camera, where it is mounted (C). Its position and field of view are in Options">Cam</button>
+      <button id="vMine" title="Your own view">Mine</button>
       <button id="vFit" title="Frame the print">Fit</button>
+      <button id="vMouse" title="Swap the left and right mouse buttons">L&harr;R</button>
     </div>
     <div id="legend" class="overlay" hidden></div>
+    <div id="chg" class="overlay" hidden>
+      <div class="cTop"><span class="sw" id="cgFrom"></span><span class="arr">&rarr;</span><span class="sw" id="cgTo"></span><b id="cgTitle">Changing filament</b></div>
+      <div class="cPhase" id="cgPhase"></div>
+      <div class="cBar" id="cgBarWrap"><span id="cgBar" style="display:flex;width:100%"></span><span class="cFill" id="cgFill"></span></div>
+      <div class="cFoot"><span id="cgLeft"></span></div>
+    </div>
+    <div id="alarm" class="overlay" role="alert" aria-live="assertive" hidden>
+      <div class="aCard">
+        <div class="aIcon" aria-hidden="true">!</div>
+        <div class="aHead" id="aHead">Printer error</div>
+        <div class="aLines" id="aLines"></div>
+        <div class="aCodes" id="aCodes" hidden></div>
+        <div class="aFoot"><button id="aDismiss" class="primary">Dismiss</button></div>
+      </div>
+    </div>
     <div id="empty" class="overlay">
       <div class="box">
         <svg width="64" height="64" viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linejoin="round" style="margin:0 auto;opacity:.55">
@@ -372,14 +559,37 @@ kbd { font: 10.5px var(--mono); background: var(--surface-2); border-radius: 4px
         </div>
       </div>
     </div>
+    <div id="liveDlg" class="overlay" hidden>
+      <div class="box" role="dialog" aria-modal="true" aria-labelledby="liveTitle">
+        <div class="head"><b id="liveTitle">Follow the print on your printer</b>
+          <button class="icon" id="lClose" title="Close (Esc)" aria-label="Close"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+        <p>For Bambu Lab printers. Playback listens to the printer's status (layer, percent, state) over its local network connection and keeps the preview on that point of the print. The same address and access code are used for the camera over the view. It only reads. OrcaSlicer asks once before it connects, depending on the firmware the printer may need LAN mode switched on, and all three values are on the printer's screen. The access code is kept in this plugin's settings on this computer.</p>
+        <div class="row"><span class="k">Name</span><input id="lName" type="text" placeholder="e.g. A1, X2D" maxlength="40" autocomplete="off" spellcheck="false"></div>
+        <div class="row"><span class="k">Printer address</span><input id="lHost" type="text" placeholder="192.168.1.50" autocomplete="off" spellcheck="false"></div>
+        <div class="row"><span class="k">Serial number</span><input id="lSerial" type="text" placeholder="e.g. 01P00A…" autocomplete="off" spellcheck="false"></div>
+        <div class="row"><span class="k">Access code</span><input id="lCode" type="password" autocomplete="off" spellcheck="false"></div>
+        <div class="err" id="lErr"></div>
+        <div class="foot"><button id="lRemove" hidden>Remove</button><button id="lAdd" hidden>Add another printer</button><span style="flex:1"></span><button id="lCancel">Cancel</button><button class="primary" id="lGo">Save and go live</button></div>
+      </div>
+    </div>
+    <div id="repDlg" class="overlay" hidden>
+      <div class="box" role="dialog" aria-modal="true" aria-labelledby="repTitle">
+        <div class="head"><b id="repTitle">Problem report</b>
+          <button class="icon" id="repClose" title="Close (Esc)" aria-label="Close"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+        <p>What this tab said (the messages that vanish after a few seconds are kept here), what it is showing, and what the plugin found in OrcaSlicer. It holds no passwords or access codes. <b>Copy</b> it and paste it where you are getting help.</p>
+        <textarea id="repText" readonly spellcheck="false"></textarea>
+        <div class="foot"><button id="repRefresh">Refresh</button><button class="primary" id="repCopy">Copy</button></div>
+      </div>
+    </div>
+    <div id="buildTag" class="overlay" hidden></div>
+    <div id="pip" class="overlay" hidden>
+      <div class="pbar"><span>Camera</span><span class="grow"></span>
+        <button class="icon" id="pipClose" title="Close the camera (V)" aria-label="Close the camera"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+      <div class="pview" id="pipView"><img id="pipImg" alt="Printer camera"><canvas id="pipVid" hidden></canvas><div id="pipMsg"></div></div>
+      <i id="pipGrip" title="Drag to resize"></i>
+    </div>
     <div id="busy" class="overlay"><div class="box"><div id="busyText">Loading…</div><div class="pb"><i id="busyBar"></i></div></div></div>
     <div id="toast" class="overlay"></div>
-    <div id="newSlice" class="overlay" hidden>
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 4v5h-5"/></svg>
-      <span><b>A newer slice is available</b> <span class="muted" id="newSliceWhen"></span></span>
-      <button class="primary" id="nsLoad">Load it</button>
-      <button id="nsKeep">Keep current</button>
-    </div>
     <div id="optPanel" class="overlay" hidden>
       <label>Printer motion
         <select id="motionSel">
@@ -398,6 +608,10 @@ kbd { font: 10.5px var(--mono); background: var(--surface-2); border-radius: 4px
           <option value="aligned">Match the slicer's time estimate</option>
           <option value="planner">Motion planner only</option>
         </select></label>
+      <label class="check" title="With Live on, the tab times what the printer really does (each kind of line, layer changes, its start, filament changes) and times the next print with what it learned, so the replay stays closer to the printer."><input type="checkbox" id="learnChk"> Learn the printer's real timing (Live)</label>
+      <label class="check" title="While OrcaSlicer runs, the plugin keeps a connection to each saved printer and records what every print reports, also when this tab is closed or shows another printer. When the tab is next open it replays each finished print against its saved slice, in the background, and adds it to that printer's learning. Prints whose slice is not saved are skipped. Switch this off if it causes trouble: nothing is recorded or connected for it then."><input type="checkbox" id="bgLearnChk"> Also learn from prints the tab does not show</label>
+      <div id="learnNote" class="optNote" style="white-space: pre-line"></div>
+      <button id="learnReset" type="button" style="align-self: flex-start">Forget what was learned</button>
       <label>Shading
         <select id="shadeSel">
           <option value="tube">Round lines (lit)</option>
@@ -405,11 +619,60 @@ kbd { font: 10.5px var(--mono); background: var(--surface-2); border-radius: 4px
           <option value="height">Height shading</option>
           <option value="flat">Flat colours</option>
         </select></label>
+      <label title="How the 3D view is smoothed. Change it on the fly and keep what looks best on your screen.">Anti-aliasing
+        <select id="aaSel">
+          <option value="browser">Browser default</option>
+          <option value="off">Off (sharpest, fastest)</option>
+          <option value="msaa4">Multisample 4&times; (long edges)</option>
+          <option value="ss2">Supersample 2&times; (smoothest, heavier)</option>
+          <option value="still">Supersample, refined when still</option>
+        </select></label>
+      <div id="aaNote" class="optNote"></div>
+      <label title="Flat, steady shading for what is finer than the pixels, instead of flicker and moire. By line width helps thin lines; by visible thickness also calms the layer lines of walls (a layer is only a pixel or so tall when zoomed out). Close-ups are not changed.">Soften fine detail
+        <select id="softSel">
+          <option value="off">Off</option>
+          <option value="width">Thin lines (by line width)</option>
+          <option value="view">Thin lines and layer lines (by visible thickness)</option>
+        </select></label>
       <div id="flagList" hidden></div>
       <label class="check"><input type="checkbox" id="headChk"> Show the hot end</label>
       <label class="check"><input type="checkbox" id="gantryChk"> Show the gantry</label>
+      <label title="The big timer in the layer details: the time passed in the print, or the time left (click the timer to switch)">Large timer shows
+        <select id="timeShowSel"><option value="elapsed">Time passed</option><option value="remaining">Time left</option></select></label>
+      <label title="Which view a print opens in. My view is the camera as you saved it: set the camera the way you like, then Save (or Shift-click Mine)">New prints open in
+        <select id="viewSel"><option value="iso">Isometric view</option><option value="custom">My saved view</option></select></label>
+      <div style="display: flex; gap: 6px"><button id="viewSave" type="button" title="Keeps the camera as it is now, framing the print the same way for any print">Save the current view as mine</button><button id="viewClear" type="button">Forget it</button></div>
+      <details id="camSet">
+        <summary title="Where your printer's camera is and how wide it sees, for the Cam view">Camera view (the Cam button)</summary>
+        <div class="optNote">The camera's place and aim are those of an A1 with the Pivot Pro post. Lengths are in millimetres; the lens is measured from the plate's left edge, in front of the nozzle's line, and up from the plate. Compare the Cam view with your camera's picture and adjust.</div>
+        <div class="camGrid">
+          <label>Field of view (&deg; across)<input type="number" id="cvFov" min="15" max="150" step="0.5"></label>
+          <label>Picture shape<select id="cvAspect"><option value="1.3333333333333333">4:3</option><option value="1.7777777777777777">16:9</option><option value="1.5">3:2</option></select></label>
+          <label>Lens from the plate's left edge<input type="number" id="cvLensX" min="-300" max="900" step="1"></label>
+          <label>Lens in front of the nozzle<input type="number" id="cvFront" min="-300" max="900" step="1"></label>
+          <label>Lens height over the plate<input type="number" id="cvH" min="20" max="900" step="1"></label>
+          <label>Aim: turned toward the rear (&deg;)<input type="number" id="cvHead" min="-179" max="179" step="0.25"></label>
+          <label>Aim: tilted down (&deg;)<input type="number" id="cvPitch" min="5" max="85" step="0.25"></label>
+        </div>
+        <button id="cvReset" type="button" style="align-self: flex-start; margin-top: 6px">Back to the Pivot Pro mount</button>
+      </details>
+      <label title="OrcaSlicer's Preferences &rarr; Control &rarr; Left Mouse Drag. A plugin cannot read OrcaSlicer's settings, so set the same here (OrcaSlicer starts with Rotate)">Left mouse drag
+        <select id="dragLeft"><option value="none">None</option><option value="pan">Pan</option><option value="rotate">Rotate</option></select></label>
+      <label title="OrcaSlicer's Preferences &rarr; Control &rarr; Middle Mouse Drag (OrcaSlicer starts with Pan)">Middle mouse drag
+        <select id="dragMiddle"><option value="none">None</option><option value="pan">Pan</option><option value="rotate">Rotate</option></select></label>
+      <label title="OrcaSlicer's Preferences &rarr; Control &rarr; Right Mouse Drag (OrcaSlicer starts with Pan)">Right mouse drag
+        <select id="dragRight"><option value="none">None</option><option value="pan">Pan</option><option value="rotate">Rotate</option></select></label>
+      <label class="check" title="The same preference OrcaSlicer has: reverses which way the mouse wheel zooms"><input type="checkbox" id="wheelRevChk"> Reverse direction of zoom with mouse wheel</label>
+      <label class="check" title="A faint, smooth ghost of the model itself (read from OrcaSlicer, not rebuilt from the toolpaths) in the colour of the filament, so you can see what is still to come. The supports still to be printed are drawn with it, as faint lines"><input type="checkbox" id="shadowChk"> Show a shadow of the whole model</label>
+      <label title="With the shadow and &ldquo;Layer only&rdquo; both on: what the layers already printed look like. The shell they made (outer walls, top and bottom surfaces) and the supports under it, from the printed lines themselves, faded like a ghost or in the print's colours; or the model's own shape, as the shadow shows it above the layer (the supports printed so far are still drawn, as ghosted lines)">Layers already printed (Layer only)
+        <select id="pastSel"><option value="ghost">Ghosted lines</option><option value="colour">Lines in colour</option><option value="mesh">The model&rsquo;s shape</option></select></label>
+      <label class="check" title="Shows the printer's status, nozzle and bed temperatures and fan speeds next to the layer details while Live is on"><input type="checkbox" id="prnChk"> Show the printer's status and temperatures (while Live is on)</label>
       <label class="check" title="Pauses when you click another tab or another window takes the focus"><input type="checkbox" id="pauseLeaveChk"> Pause when leaving the Playback tab</label>
-      <div class="about"><span id="verText">Playback</span> · <a href="#" id="logLink">What's new</a></div>
+      <label class="check" title="Writes down what the Live clock works from and what it does (the printer's reports and when they arrived, the clock, how far off it was at each layer), to save as a file and send, with the G-code, so the replay's fit can be studied and improved. Needs the tab in view; it saves by itself when the print ends."><input type="checkbox" id="dbgChk"> Record Live debug data</label>
+      <div class="optNote"><span id="dbgText">Not recording.</span> <a href="#" id="dbgSave" hidden>Save&hellip;</a></div>
+      <label title="The folder the debug recording is saved in: the full path of a folder on this computer (it is made if it is not there), for instance /Users/you/Documents/rgp-debug. Left empty, it goes in the plugin's own exports folder inside OrcaSlicer's data folder. The first time a folder is used OrcaSlicer asks for permission: answer Yes. If the folder cannot be used (or you answer No), the recording stays in the exports folder, so that it is never lost."><span>Save debug recordings in</span>
+        <input type="text" id="dbgDir" placeholder="empty: the plugin's exports folder" autocomplete="off" spellcheck="false"></label>
+      <div class="about"><span id="verText">Playback</span> · <a href="#" id="logLink">What's new</a> · <a href="#" id="repLink" title="Everything this tab said, what it is showing and what the plugin found in OrcaSlicer, to copy and send">Problem report</a></div>
       <div id="changelog" hidden></div>
     </div>
   </div>
@@ -449,6 +712,6 @@ kbd { font: 10.5px var(--mono); background: var(--surface-2); border-radius: 4px
 </div>
 
 <script>/*@@VENDOR@@*/</script>
-<script>/*@@CORE@@*/</script>
+<script id="coreJs">/*@@CORE@@*/</script>
 <script>/*@@APP@@*/</script>
 </body></html>

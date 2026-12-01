@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for helping with Real G-code Playback. Issues and pull requests are welcome.
+Thanks for helping with Real-time G-code Monitor. Issues and pull requests are welcome.
 
 ## Making changes
 
@@ -8,6 +8,12 @@ Thanks for helping with Real G-code Playback. Issues and pull requests are welco
 2. Rebuild: `npm install` once, then `python3 build.py`.
 3. Run the tests: `test/run_all.sh`.
 4. Commit your changes together with the rebuilt `dist/orca_playback.py`.
+
+To work on the Live tracker with a recorded print, turn on **Record Live debug data** in Options during a print and run `node tools/replay_debug.js LOG --layers` (the G-code is optional) on the saved `rgp-debug-*.jsonl.gz` (see the README). It runs the log through `src/core.js` offline, so a change to the tracker can be compared on the same print before it is tried on a printer.
+
+To try a build in OrcaSlicer next to the published plugin, run `python3 build.py --local` and install `dist/orca_playback_local.py` once; after that `python3 tools/deploy_local.py --build` updates the installed copy in place and a right-click **Reload** in the Plugins window loads it (see the README): it has its own plugin name, tab and capture step (see the README) and is not committed.
+
+The local build's number is written by hand in `src/local_build.txt`, like the version in `src/changelog.json`: raise it whenever the code changes, so a number always names one state of the code. Building only reads it and never changes it.
 
 See the Development section of [README.md](README.md) for what each file does.
 

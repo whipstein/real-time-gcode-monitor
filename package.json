@@ -1,7 +1,7 @@
 {
-  "name": "real-gcode-playback",
+  "name": "real-time-gcode-monitor",
   "private": true,
-  "description": "Build-time dependency for the Real G-code Playback OrcaSlicer plugin",
+  "description": "Build-time dependency for the Real-time G-code Monitor OrcaSlicer plugin",
   "license": "MIT",
   "devDependencies": {
     "three": "0.147.0"

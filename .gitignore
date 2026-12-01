@@ -1,6 +1,13 @@
 node_modules/
 dist/playback.html
+dist/orca_playback_local.py
 test/*.gcode
 test/shots/
 __pycache__/
 *.pyc
+debug-logs/
+rgp-debug-*
+test/log*
+test/plog*
+.DS_Store
+* 2.*

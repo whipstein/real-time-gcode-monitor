@@ -1,0 +1,93 @@
+"""The local stream the camera's pictures go to the tab by (CameraHub), instead of OrcaSlicer's message channel (each message is a script
+OrcaSlicer compiles and the web view keeps: a camera's worth filled memory). Only 127.0.0.1, only the path with its key; a slow reader never
+makes it hold more than a few MB (pictures are dropped, video starts again at a key picture); a stream that cannot start leaves the feed
+sending a few pictures the old way. No browser needed. Run after `python3 build.py`."""
+import sys, os, json, time, socket, queue, importlib.util, tempfile, shutil
+here = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(here, 'mock')); sys.path.insert(0, here)
+import orca
+from hub_reader import StreamReader, free_port
+
+DIST = os.environ.get('PLAYBACK_DIST', 'orca_playback.py')
+work = tempfile.mkdtemp(prefix='orca_hub_')
+plugdir = os.path.join(work, 'orca_plugins', 'p'); os.makedirs(plugdir)
+shutil.copy(os.path.join(here, '..', 'dist', DIST), plugdir)
+spec = importlib.util.spec_from_file_location('h_' + DIST[:-3], os.path.join(plugdir, DIST))
+mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+
+
+def raw(port, req):
+    s = socket.create_connection(('127.0.0.1', port), timeout=3); s.sendall(req.encode()); out = b''
+    try:
+        while True:
+            d = s.recv(4096)
+            if not d: break
+            out += d
+    except socket.timeout:
+        pass
+    s.close(); return out.decode('latin-1')
+
+
+def wait_readers(hub, n):
+    for _ in range(100):
+        if hub.readers() >= n: return
+        time.sleep(0.02)
+    raise AssertionError('readers: %d' % hub.readers())
+
+
+# ---- the server: 127.0.0.1, a fixed port (the next when it is taken), the key in the path
+busy = socket.socket(); busy.bind(('127.0.0.1', 0)); busy.listen(1); p0 = busy.getsockname()[1]; p1 = free_port()
+hub = mod.CameraHub(ports=(p0, p1))
+url = hub.url(); assert url == f'http://127.0.0.1:{p1}/cam/{hub.token}' and hub.url() == url and len(hub.token) == 32, url
+assert hub.srv.getsockname()[0] == '127.0.0.1', 'this computer only'
+assert raw(p1, f'GET /cam/wrong HTTP/1.1\r\nHost: x\r\n\r\n').startswith('HTTP/1.1 404'), 'another key: nothing'
+assert raw(p1, 'POST /cam/%s HTTP/1.1\r\nHost: x\r\n\r\n' % hub.token).startswith('HTTP/1.1 404')
+pre = raw(p1, f'OPTIONS /cam/{hub.token} HTTP/1.1\r\nHost: x\r\nOrigin: null\r\n\r\n')
+assert pre.startswith('HTTP/1.1 204') and 'Access-Control-Allow-Origin: *' in pre and 'Access-Control-Allow-Private-Network: true' in pre, pre
+busy.close()
+print('the server: this computer only, its own key, the next port when one is taken, CORS: ok')
+
+# ---- records to every reader; video waits for a key picture; nothing before a reader is kept
+assert hub.publish(b'J', {}, b'early') == 0
+a, b = StreamReader(url), StreamReader(url); wait_readers(hub, 2)
+assert hub.publish(b'J', {}, b'\xff\xd8pic\xff\xd9') == 2
+assert a.next() == ('J', {}, b'\xff\xd8pic\xff\xd9') and b.next()[2] == b'\xff\xd8pic\xff\xd9'
+hub.publish(b'V', {'t': 1, 'k': False, 'c': 'avc1.42E01E'}, b'delta-before-key')
+hub.publish(b'V', {'t': 2, 'k': True, 'c': 'avc1.42E01E'}, b'KEY', key=True)
+hub.publish(b'V', {'t': 3, 'k': False, 'c': 'avc1.42E01E'}, b'delta')
+got = [a.next() for _ in range(2)]
+assert got == [('V', {'t': 2, 'k': True, 'c': 'avc1.42E01E'}, b'KEY'), ('V', {'t': 3, 'k': False, 'c': 'avc1.42E01E'}, b'delta')], got
+assert a.q.empty() and a.status == 200
+print('every reader gets each picture; video starts at a key picture: ok')
+
+# ---- a reader that does not keep up: the hub never holds more than its limit, and video starts again at a key picture
+slow = StreamReader(url, delay=0.2); wait_readers(hub, 3)
+big = b'x' * 400_000
+client = [c for c in hub.clients if c.alive][-1]
+hub.publish(b'V', {'t': 10, 'k': True}, big, key=True)
+peak = 0
+for i in range(60):
+    hub.publish(b'V', {'t': 11 + i, 'k': False}, big)
+    peak = max(peak, client.size)
+assert peak <= mod.CAMERA_HUB_QUEUE, peak
+assert client.dropped > 0 and client.need_key, (client.dropped, client.need_key)
+hub.publish(b'V', {'t': 99, 'k': True}, b'KEY2', key=True); assert not client.need_key
+print(f'a slow reader: at most {mod.CAMERA_HUB_QUEUE / 1e6:.0f} MB held, {client.dropped} pictures dropped, then a key picture again: ok')
+
+# ---- stopping drops the readers
+hub.drop_readers(); time.sleep(0.3)
+for r in (a, b, slow): r.next if False else None
+assert hub.readers() == 0
+assert all(r.closed or (time.sleep(0.5) or r.closed) for r in (a, b)), 'the connections are closed'
+hub.stop()
+print('stopping closes the readers: ok')
+
+# ---- no server (OrcaSlicer's gate refused it): the feed says so, and sends a few pictures the old way
+class Refusing(mod.CameraHub):
+    def _start(self): self.error = 'PermissionError: refused'
+posts = []
+feed = mod.CameraFeed({'host': '127.0.0.1', 'code': '12345678', 'serial': '01P00A000000001'}, posts.append, tls=False, port=1, hub=Refusing())
+feed.RETRY_START = 5; feed.start(); time.sleep(0.4); feed.stop(); feed.join(3)
+m = next(p for p in posts if p.get('cmd') == 'camera_stream'); assert m['url'] == '' and 'refused' in m['why'] and feed.fallback, (m, feed.fallback)
+print('no server: the tab is told, and the feed falls back: ok')
+print('camera hub: all ok')
