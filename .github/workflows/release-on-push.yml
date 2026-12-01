@@ -91,7 +91,7 @@ jobs:
           cp dist/orca_playback.py /tmp/committed.py
           npm ci
           python3 build.py
-          if ! cmp -s dist/orca_playback.py /tmp/committed.py; then
+          if ! python3 tools/same_plugin.py dist/orca_playback.py /tmp/committed.py; then   # zlib versions differ: compare unpacked
             echo "::error::dist/orca_playback.py is out of date. Run python3 build.py and commit it."
             exit 1
           fi

@@ -11,3 +11,6 @@ test/log*
 test/plog*
 .DS_Store
 * 2.*
+* [0-9].*
+* [0-9]
+Claude outputs/
