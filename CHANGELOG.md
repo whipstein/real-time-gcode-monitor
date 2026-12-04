@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+- The G-code the tab shows is read from the plugin's local server instead of being sent through OrcaSlicer's page messages, so a large print no longer stays in the web view's memory each time it is loaded (if the tab cannot read the local server, it is sent the old way, and the problem report says why)
+- Prints sent from Bambu Studio, Bambu Handy or Bambu's cloud: Live reads the print's G-code from the printer's own copy, wherever the printer keeps it and however it spells its name, and looks again when the printer writes it only after the print has started; the last print sent from OrcaSlicer (or another slice with the same number of layers) is no longer replayed in its place: the printer's start time shows OrcaSlicer did not send it; background learning reads the printer's copy for such prints too
+
 ## v2.0.0 (2026-12-01)
 - New name: Real-time G-code Monitor, an independent continuation of NickChung's Real G-code Playback. The tab (Playback), the capture step in process presets and the plugin files keep their names, so saved printers, learned timing and settings carry over
 - Several printers: pick the printer beside Live; settings, learned timing and the Cam view are kept for each, and two printers can print at once (each send is tied to the printer it went to)

@@ -64,9 +64,10 @@ anything new that can go wrong. Never put access codes, printer addresses or ful
 - **OrcaSlicer's permission gate:** file and network access outside the plugin's folder prompts the user (off the main thread the first
   attempt is refused while the prompt is open). Background work must never touch paths that prompt. The temp folder tree is granted at load
   (`declare_read_grants`).
-- **Messages to the page are scripts OrcaSlicer evaluates**: big payloads leak memory in the web view. Camera data and background-learning
-  files go over the plugin's local stream server (`CameraHub`, 127.0.0.1, random token), not messages. G-code still goes over messages
-  (`transfer`, chunked): moving it to the local server is an open item.
+- **Messages to the page are scripts OrcaSlicer evaluates**: big payloads leak memory in the web view. Camera data, background-learning
+  files and the G-code the tab shows go over the plugin's local stream server (`CameraHub`, 127.0.0.1, random token), not messages. The
+  G-code falls back to chunked messages only when the tab cannot read the server (`gcode_fallback`). Page tests that load G-code from the
+  real plugin need the local-network Chromium flags (see Build and test).
 - **The UI thread:** `on_message` runs on OrcaSlicer's UI thread; anything slow goes to a thread. `_note_time` records how long each
   message took (diagnostics).
 - **Two printers:** printers are saved as `p1`, `p2`...; learned timing is keyed `p1:a|2` (printer : aligned/planner | speed level).

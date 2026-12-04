@@ -359,7 +359,8 @@ assert out[0]['cmd'] == 'model_begin' and out[0]['how'] == 'saved', out[0]
 print('kept when the print is sent: ok')
 
 # the tab is told which slice it is looking at
-page.lock = threading.Lock(); page.transfer_id = 0
+page.lock = threading.Lock(); page.transfer_id = 0; page.transfer_url, page.transfer_last = '', None
+page.gcode_ways = {'server': 0, 'unread': 0, 'messages': 0, 'why': ''}
 posted.clear(); page.transfer(gfile, 1.0, 'Part', 'capture', 'k' + cid2, True)
 assert [p for p in posted if p['cmd'] == 'gcode_begin'][0]['cid'] == cid2, posted[0]
 posted.clear(); page.transfer(gfile, 1.0, 'Part', 'temp', 's1', True)

@@ -1980,7 +1980,7 @@
      does to the transport (play, step, scrub, jump) switches Live off. */
   const COAST_CHAIN_S = 1800;       // away again before the printer has reported since the last return: the clock goes on from where it was put, for up to this many seconds in all
   const live = { on: false, link: 'off', st: null, at: 0, win: null, rate: 0, matches: true,
-                 badgeAt: 0, settings: null, dlgOpen: false, wantGo: false, pickKey: '', noMatch: null, misfit: null, searching: null, pickAt: 0, pickStamp: '', repickWant: false, repickN: 0,
+                 badgeAt: 0, settings: null, dlgOpen: false, wantGo: false, pickKey: '', noMatch: null, misfit: null, searching: null, pickAt: 0, pickStamp: '', repickWant: false, repickN: 0, retryAt: 0, retryN: 0,
                  trk: C.liveTracker(), trkJob: null, lastState: '', printId: null, idleSeen: false, flushAt: 0, coast: null, coasted: false, coastRate: 0, coastedS: 0, clk: [], clkAt: 0, mult: [], errs: [], evSeen: 0, alarm: null, dismissed: '' };
   const LIVE_STALE_MS = 9000;                    // the plugin sends something at least every 2 s
   const liveFresh = (now) => !!live.st && (now || performance.now()) - live.at < LIVE_STALE_MS;
@@ -2152,7 +2152,8 @@
         return { text, cls };
       }
       text += live.noMatch
-        ? ' \u00b7 no saved slice is the printer\u2019s job' + (st.job ? ' \u2018' + st.job + '\u2019' : '') + ' (' + st.total + ' layers): open the file you sent'
+        ? ' \u00b7 no saved slice is the printer\u2019s job' + (st.job ? ' \u2018' + st.job + '\u2019' : '') + ' (' + st.total + ' layers)'
+          + (live.retryAt > 0 ? ': not on the printer yet, looking again shortly\u2026' : ': open the file you sent')
         : ' \u00b7 the loaded G-code has ' + C.layerCount(job) + ' layers, the printer ' + st.total + ': load the slice that is printing';
     } else if (job && live.misfit && live.misfit.stamp === loadedStamp) {
       cls = live.alarm ? 'bad' : 'warn';
@@ -2299,7 +2300,7 @@
     if (on === live.on) return;
     if (on && !job) { toast('Load the G-code that is printing first (Latest slice).', true); return; }
     live.on = on; live.link = on ? 'connecting' : 'off'; live.st = null; live.win = null; live.coasted = false; live.coastRate = 0; live.coastedS = 0; live.at = performance.now();
-    live.pickKey = ''; live.noMatch = null; live.misfit = null; live.searching = null; live.repickWant = false; live.repickN = 0;
+    live.pickKey = ''; live.noMatch = null; live.misfit = null; live.searching = null; live.repickWant = false; live.repickN = 0; live.retryAt = 0; live.retryN = 0;
     if (dbg.on) dbgWrite({ k: 'live', t: dbgT(), on: on });
     liveTrackerReset(); live.trkJob = job; live.alarm = null; live.dismissed = '';
     if (!on) retimeJob();
@@ -2326,6 +2327,7 @@
   /* The G-code on screen has to be the one the printer is printing, not whatever was sliced last (another project may
      have been sliced since). When the printer's job changes, the plugin looks through the saved slices for the one
      with the printer's layer count (then name, then "was sent", then newest) and sends it. */
+  const LIVE_PICK_RETRIES = 6;
   function liveMaybePick() {
     const st = live.st;
     if (!live.on || !st || !host) return;
@@ -2337,11 +2339,17 @@
        and only while the tab still shows what the last look chose). */
     const again = key === live.pickKey && live.repickWant && live.repickN < 3 && st.state === 'running' && st.percent >= 1 && st.remaining_min >= 0
       && loadedStamp === live.pickStamp && performance.now() - live.pickAt > 20000;
-    if (key === live.pickKey && !again) return;
-    if (again) live.repickN++; else live.repickN = 0;
+    /* A print sent from Bambu Studio, Bambu Handy or Bambu's cloud never reached OrcaSlicer: its G-code is read from the printer's own copy,
+       which some printers write only some seconds after the print has started. The plugin says when to look again (a few times). */
+    const retry = key === live.pickKey && live.retryAt > 0 && performance.now() >= live.retryAt;
+    if (key === live.pickKey && !again && !retry) return;
+    if (again) live.repickN++; else if (!retry) live.repickN = 0;
+    if (retry) live.retryN++; else if (key !== live.pickKey) live.retryN = 0;
+    live.retryAt = 0;
     live.pickKey = key; live.pickAt = performance.now();
     send({ cmd: 'live_pick', job: st.job || '', file: st.file || '', state: st.state || '', total: st.total > 0 ? st.total : 0, have: loadedStamp || '',
-           pct: st.percent >= 0 ? st.percent : -1, remain: st.remaining_min >= 0 ? st.remaining_min : -1, speed: st.speed_pct > 0 ? st.speed_pct / 100 : 0 });
+           pct: st.percent >= 0 ? st.percent : -1, remain: st.remaining_min >= 0 ? st.remaining_min : -1, speed: st.speed_pct > 0 ? st.speed_pct / 100 : 0,
+           origin: st.origin || '', started: st.started > 0 ? st.started : st.rec_at > 0 ? st.rec_at / 1000 : 0 });     // (when the print started: was it the one OrcaSlicer sent?)
   }
   /* A print was just sent (or started) from OrcaSlicer: the preview is that slice, whatever was on screen before and whether or not
      it looks like the same model (the same project sliced again with other settings is a different G-code). */
@@ -2369,6 +2377,7 @@
     if (msg.searching) { live.searching = msg; renderLiveBadge(); return; }     // still looking: not "no saved slice" yet
     live.searching = null;
     live.noMatch = msg.found ? null : msg;
+    live.retryAt = !msg.found && msg.retry > 0 && live.retryN < LIVE_PICK_RETRIES ? performance.now() + msg.retry * 1000 : 0;
     live.misfit = msg.found && msg.misfit ? msg : null;                  // the slice has the printer's layer count but not its time: the badge says so
     live.repickWant = !!(msg.found && ((msg.alike > 1 && !msg.timed) || msg.recheck)); live.pickStamp = msg.found ? msg.stamp : '';
     if (msg.found && !msg.same) toast('Showing the print that is on your printer: ' + (msg.name || 'sliced G-code'));
@@ -2421,12 +2430,15 @@
     L.push('playback stops (not by the transport): ' + (stops.length ? stops.slice(-8).map((x) => clock(x.at) + ' at ' + fmtTime(x.t) + ': ' + x.what).join('; ') : 'none since the tab was opened'));
     if (live.st) L.push('printer status: state ' + live.st.state + ', layer ' + live.st.layer + ' / ' + live.st.total + ', ' + live.st.percent + '%, ' + live.st.remaining_min + ' min left (as the printer says), stage ' + live.st.stage + ', print_error ' + (live.st.error > 0 ? (live.st.error_text || live.st.error) : 'none') +
                         ', HMS ' + ((live.st.hms || []).map((h) => h.code + ' (level ' + h.level + ')').join(', ') || 'none') + (live.st.fault ? ', fault: ' + live.st.fault : ''));
+    if (live.st) L.push('printer\u2019s job: \u201c' + (live.st.job || '') + '\u201d, file \u201c' + (live.st.file || '') + '\u201d' + (live.st.origin ? ', a ' + live.st.origin + ' print' : '') +
+                        (live.noMatch ? '; no slice found: ' + (live.noMatch.reason || '') + (live.retryAt > 0 ? ' (looking again, try ' + (live.retryN + 1) + ' of ' + LIVE_PICK_RETRIES + ')' : live.retryN ? ' (looked again ' + live.retryN + ' time(s))' : '') : ''));
     if (live.settings && Array.isArray(live.settings.printers)) L.push('printer: ' + printerName() + ' (' + printerId() + '), ' + live.settings.printers.length + ' saved; learned timing and the Cam view are kept for each');
     L.push('in view: ' + (away ? 'NO (away since ' + clock(Date.now() - (performance.now() - awayAt)) + ')' : 'yes') + '; Live ' + (live.on ? 'on (' + live.link + ')' : 'off') + '; camera ' + (pip.on ? 'on' : 'off'));
     if (pip.on || cs.records) L.push('camera stream: ' + (cs.ctl ? 'reading' : 'not reading') + ', ' + cs.records + ' pictures, ' + (cs.bytes / 1e6).toFixed(1) + ' MB' + (cs.failed ? '; failed: ' + cs.failed + ' (pictures over messages, a few)' : ''));
     if (pip.on || vid.fed || vid.errors) L.push('camera: ' + ($('pipMsg').textContent ? 'says \u201c' + $('pipMsg').textContent + '\u201d; ' : '') + (vid.fed || vid.errors || vid.unsupported ?
         'video ' + (vid.codec || '?') + ', WebCodecs ' + (typeof VideoDecoder !== 'undefined' ? 'yes' : 'NO') + ' (secure context ' + window.isSecureContext + '), ' + vid.fed + ' fed, ' + vid.drawn + ' drawn, ' + vid.dropped + ' dropped, ' +
         vid.errors + ' errors' + (vid.last ? ' (last: ' + vid.last + ')' : '') + ', ' + $('pipVid').width + 'x' + $('pipVid').height : 'pictures'));
+    L.push('G-code from the plugin: ' + gx.server + ' over the local server, ' + gx.messages + ' over messages' + (gx.fell ? '; the local server could not be read ' + gx.fell + (gx.fell === 1 ? ' time' : ' times') + ', last: ' + gx.why : ''));
     L.push('background learning: ' + (bgOn() ? 'on' : 'off') + (bgl.mode ? ', replays run ' + (bgl.mode === 'worker' ? 'in a worker' : 'on the page') : '') + '; asked ' + bgl.asked + ' times, last: ' + (bgl.busy ? 'replaying one now' : bgl.last || 'not asked yet') +
            (bgl.log.length ? bgl.log.map((x) => '\n  ' + x).join('') : ''));
     L.push('learned timing: ' + (prefs.learn === false ? 'off' : 'on') + (job ? '; this print is timed ' + (job.learned ? 'with the model ' + job.learned.key + ' (' + job.learned.prints + ' prints): ' + fmtLong(job.total) + ', the ' + (job.aligned ? 'slicer' : 'plan') + ' says ' + fmtLong(job.learned.baseTotal) : 'with the ' + (job.aligned ? 'slicer\u2019s' : 'planner\u2019s') + ' times: ' + fmtLong(job.total)) : ''));
@@ -3126,8 +3138,49 @@
     const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]; if (f) openFile(f);
   });
 
-  /* --- from the plugin: the latest slice, sent in chunks */
+  /* --- from the plugin: the latest slice. It is read from the plugin's local server (an address with a key only this tab is told);
+     every message is a script OrcaSlicer's web view keeps, so a large print sent as messages stayed in its memory. When the address
+     cannot be read the plugin is asked to send it the old way, in chunks over messages. */
   let incoming = null;
+  const gx = { server: 0, messages: 0, fell: 0, why: '' };            // how the G-code came (problem report)
+  const GCODE_STALL_MS = 20000;                                        // no data for this long: the read is given up, and it comes by messages
+  async function gcodeRead(msg) {
+    if (incoming && incoming.ctl) incoming.ctl.abort();
+    const ctl = new AbortController();
+    const inc = incoming = { id: msg.id, name: msg.name, size: msg.size, when: msg.when, stamp: msg.stamp, cid: msg.cid || '', ctl: ctl };
+    busy('Receiving ' + (msg.name || 'G-code') + '…', 0.02);
+    let timer = 0, stalled = false, text = null, why = '';
+    const arm = () => { clearTimeout(timer); timer = setTimeout(() => { stalled = true; ctl.abort(); }, GCODE_STALL_MS); };
+    try {
+      arm();
+      const r = await fetch(msg.url, { signal: ctl.signal, cache: 'no-store' });
+      if (!r.ok) throw new Error('the plugin’s local server said ' + r.status);
+      const parts = []; let got = 0;
+      const rd = r.body && r.body.getReader ? r.body.getReader() : null;
+      if (rd) {
+        for (;;) {
+          const c = await rd.read(); if (c.done) break;
+          parts.push(c.value); got += c.value.length; arm();
+          if (incoming === inc && msg.size > 0) $('busyBar').style.width = Math.round(Math.min(1, got / msg.size) * 40) + '%';
+        }
+      } else { const all = new Uint8Array(await r.arrayBuffer()); parts.push(all); got = all.length; }
+      if (msg.size >= 0 && got !== msg.size) throw new Error('only ' + got + ' of ' + msg.size + ' bytes arrived');
+      text = await new Blob(parts).text();                            // (UTF-8; a broken byte becomes �, as the plugin's reading did)
+    } catch (e) { why = stalled ? 'nothing arrived for ' + GCODE_STALL_MS / 1000 + ' s' : String(e && e.message || e).slice(0, 160); }
+    clearTimeout(timer);
+    if (incoming !== inc) return;                                      // a newer G-code is on its way
+    inc.ctl = null;
+    if (text == null) {
+      gx.fell++; gx.why = why;
+      logMsg('The G-code could not be read from the plugin’s local server (' + why + '); it comes over messages instead.', 'warn');
+      inc.waiting = true;                                              // (incoming stays set: nothing else is asked for meanwhile)
+      send({ cmd: 'gcode_fallback', id: msg.id, why: why });
+      return;
+    }
+    incoming = null; gx.server++;
+    $('plateSel').hidden = true; pendingPlates = null;
+    loadText(text, { name: inc.name, when: inc.when, cid: inc.cid }).then((ok) => { if (ok) loadedStamp = inc.stamp || null; });
+  }
   function requestLatest(quiet) {
     if (!host) { toast('Latest slice is only available inside OrcaSlicer.', true); return; }
     busy('Fetching the latest slice…', 0.02);
@@ -3169,6 +3222,8 @@
         considerLatest(msg.latest);
         break;
       case 'gcode_begin':
+        if (msg.url) { gcodeRead(msg); break; }                       // read from the local server
+        if (incoming && incoming.ctl) incoming.ctl.abort();
         incoming = { id: msg.id, name: msg.name, size: msg.size, when: msg.when, stamp: msg.stamp, cid: msg.cid || '', parts: new Array(msg.chunks), got: 0 };
         busy('Receiving ' + (msg.name || 'G-code') + '…', 0.02);
         break;
@@ -3181,6 +3236,7 @@
         if (!incoming || msg.id !== incoming.id) break;
         const inc = incoming; incoming = null;
         if (inc.got !== inc.parts.length) { busy(null); toast('The G-code transfer was incomplete; try again.', true); break; }
+        gx.messages++;
         $('plateSel').hidden = true; pendingPlates = null;
         loadText(inc.parts.join(''), { name: inc.name, when: inc.when, cid: inc.cid }).then((ok) => { if (ok) loadedStamp = inc.stamp || null; });
         break;
@@ -3192,6 +3248,7 @@
       }
       case 'error':
         busy(null); if (!msg.quiet) toast(msg.message || 'Something went wrong', true);
+        if (incoming && incoming.waiting) incoming = null;   // (the plugin could not send it over messages either: the tab may ask again)
         if (msg.stamp) dismissedStamp = msg.stamp;     // don't retry the same failing slice on every visit
         if (msg.setup) renderSetup(msg);
         break;
@@ -3810,7 +3867,7 @@
                          _view() { return { saved: savedView(), start: startView(), shift: pipShiftW.toArray(), box: job ? printBox() : null, pip: (() => { const cr = canvas.getBoundingClientRect(), pr = pipEl.getBoundingClientRect(); return [pr.left - cr.left, pr.top - cr.top, pr.right - cr.left, pr.bottom - cr.top]; })() }; },
                          _viewSave: viewSave, _viewClear: viewClear, _pipAvoid: pipAvoid,
                          _learnFlush(why) { learnFlush(why || 'test'); }, _retime() { retimeJob(); },
-                         _bgl() { return { busy: bgl.busy, mode: bgl.mode, last: bgl.last, log: bgl.log.slice(), asked: bgl.asked, timer: !!bgl.timer }; }, _bgKick: bgKick,
+                         _gx() { return Object.assign({}, gx); }, _bgl() { return { busy: bgl.busy, mode: bgl.mode, last: bgl.last, log: bgl.log.slice(), asked: bgl.asked, timer: !!bgl.timer }; }, _bgKick: bgKick,
                          _cs() { return { reading: !!cs.ctl, records: cs.records, bytes: cs.bytes, failed: cs.failed, url: cs.url }; },
                          _vid() { return { drawn: vid.drawn, fed: vid.fed, dropped: vid.dropped, errors: vid.errors, last: vid.last, codec: vid.codec, on: !!vid.dec, w: $('pipVid').width, h: $('pipVid').height, shown: !$('pipVid').hidden }; },
                          _viewLit() { return ['vIso', 'vTop', 'vFront', 'vMine', 'vCam'].filter((id) => $(id).classList.contains('on')); },

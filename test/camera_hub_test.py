@@ -90,4 +90,26 @@ feed = mod.CameraFeed({'host': '127.0.0.1', 'code': '12345678', 'serial': '01P00
 feed.RETRY_START = 5; feed.start(); time.sleep(0.4); feed.stop(); feed.join(3)
 m = next(p for p in posts if p.get('cmd') == 'camera_stream'); assert m['url'] == '' and 'refused' in m['why'] and feed.fallback, (m, feed.fallback)
 print('no server: the tab is told, and the feed falls back: ok')
+assert Refusing().share_data(b'G1 X1\n') == '', 'no server: no address (the G-code then goes over messages)'
+
+# ---- the G-code the tab shows: served from memory, once, with its exact length; forgotten when read, unshared or expired
+hub = mod.CameraHub(ports=(free_port(),))
+blob = ('; °C café\n' + 'G1 X1 Y2 E0.1\n' * 300000).encode()          # ~4 MB, some of it not ASCII
+url = hub.share_data(blob)
+assert url.startswith(f'http://127.0.0.1:{hub.port}/file/{hub.token}/'), url
+path = url.split(str(hub.port), 1)[1]
+r = raw(hub.port, f'GET {path} HTTP/1.1\r\nHost: x\r\n\r\n')
+head, body = r.split('\r\n\r\n', 1)
+assert ' 200 ' in head.split('\r\n')[0] and f'Content-Length: {len(blob)}' in head and 'Access-Control-Allow-Origin: *' in head, head
+assert body.encode('latin-1') == blob, 'every byte, as read'
+assert ' 404 ' in raw(hub.port, f'GET {path} HTTP/1.1\r\n\r\n').split('\r\n')[0], 'read once: then it is gone'
+assert not any(isinstance(v[0], bytes) for v in hub.files.values()), 'and the plugin holds none of it any more'
+u2 = hub.share_data(b'x'); hub.unshare(u2)
+assert ' 404 ' in raw(hub.port, 'GET ' + u2.split(str(hub.port), 1)[1] + ' HTTP/1.1\r\n\r\n').split('\r\n')[0], 'unshared: gone'
+u3 = hub.share_data(b'x', ttl=-1)
+assert ' 404 ' in raw(hub.port, 'GET ' + u3.split(str(hub.port), 1)[1] + ' HTTP/1.1\r\n\r\n').split('\r\n')[0], 'expired: gone'
+hub.share_data(b'y'); assert len(hub.files) == 1, ('an expired one is let go at the next share', hub.files.keys())
+assert hub.files_served == 1
+hub.stop()
+print('G-code from memory: read once, every byte, forgotten when read, unshared or expired: ok')
 print('camera hub: all ok')

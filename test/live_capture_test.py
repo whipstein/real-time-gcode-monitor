@@ -46,6 +46,26 @@ def drain(q):
     return out
 
 
+def fetch(url):
+    import urllib.request
+    with urllib.request.urlopen(url, timeout=5) as r:
+        return r.read()
+
+
+def received(begin):
+    """The G-code a gcode_begin brings: read once from the plugin's local server (its address), or in chunks over messages."""
+    if begin.get('url'):
+        assert begin['chunks'] == 0 and begin['reload'] in (True, False), begin
+        data = fetch(begin['url'])
+        assert len(data) == begin['size'], (len(data), begin['size'])
+        return data.decode('utf-8', errors='replace')
+    parts = {}
+    while len(parts) < begin['chunks']:
+        m = wait_for(posts, lambda m: m.get('cmd') == 'gcode_chunk'); parts[m['i']] = m['data']
+    assert wait_for(posts, lambda m: m.get('cmd') == 'gcode_end')['id'] == begin['id']
+    return ''.join(parts[i] for i in range(len(parts)))
+
+
 # ---------------------------------------------------------------- 1. layers are counted while copying, whatever the block boundaries
 big = capture('big', gcode(7, pad_lines=20000))                          # ~7 MB: layer markers fall on and between 1 MB blocks
 assert os.path.getsize(big['path']) > 6_000_000
@@ -105,11 +125,51 @@ page.on_message({'cmd': 'load_capture', 'id': note['id'], 'quiet': True})       
 begin = wait_for(posts, lambda m: m.get('cmd') == 'gcode_begin')
 assert begin['stamp'] == 'k' + new['id'] and begin['cid'] == new['id'] and begin['name'] == 'Hex_PLA_5m02s', begin
 text_new = open(new['path'], encoding='utf-8').read()
-got = {}
-while len(got) < begin['chunks']:
-    m = wait_for(posts, lambda m: m.get('cmd') == 'gcode_chunk'); got[m['i']] = m['data']
-assert ''.join(got[i] for i in range(len(got))) == text_new and text_new.endswith('; infill 25%\n'), 'the slice that was sent, not the earlier one'
-assert wait_for(posts, lambda m: m.get('cmd') == 'gcode_end')['reload'] is True
+assert begin['url'].startswith('http://127.0.0.1:') and begin['reload'] is True, ('read from the local server, not sent as messages', begin)
+assert received(begin) == text_new and text_new.endswith('; infill 25%\n'), 'the slice that was sent, not the earlier one'
+time.sleep(0.2); assert not [m for m in drain(posts) if m.get('cmd') in ('gcode_chunk', 'gcode_end')], 'nothing of it over messages'
+import urllib.error
+
+
+def gone(url):
+    try:
+        fetch(url)
+    except urllib.error.HTTPError as e:
+        return e.code == 404
+    return False
+
+
+assert gone(begin['url']), 'the address is read once: the plugin lets go of the G-code'
+assert gone(begin['url'].rsplit('/', 1)[0] + '/' + 'x' * 32), 'an address it never gave is not served'
+print('the G-code is read once from the local server, none of it over messages: ok')
+
+# the tab could not read the address (OrcaSlicer's web view refused it): the same G-code comes in chunks over messages
+ways0 = dict(page.gcode_ways)
+page.on_message({'cmd': 'load_capture', 'id': new['id'], 'quiet': True})
+b1 = wait_for(posts, lambda m: m.get('cmd') == 'gcode_begin'); assert b1['url'], b1
+page.on_message({'cmd': 'gcode_fallback', 'id': b1['id'], 'why': 'Load failed'})
+b2 = wait_for(posts, lambda m: m.get('cmd') == 'gcode_begin')
+assert not b2.get('url') and b2['id'] > b1['id'] and (b2['stamp'], b2['cid'], b2['name']) == (b1['stamp'], b1['cid'], b1['name']), (b1, b2)
+assert received(b2) == text_new, 'the same G-code, over messages'
+assert gone(b1['url']), 'the address it could not read is let go'
+page.on_message({'cmd': 'gcode_fallback', 'id': b1['id'], 'why': 'again'})       # an answer about an older one: nothing is sent again
+time.sleep(0.4); assert not [m for m in drain(posts) if m.get('cmd') == 'gcode_begin'], 'an older transfer is not sent again'
+assert page.gcode_ways['server'] == ways0['server'] + 1 and page.gcode_ways['messages'] == ways0['messages'] + 1, page.gcode_ways
+act = '\n'.join(page.activity())
+assert 'over messages (last time over messages: the tab could not read it from the local server (Load failed))' in act, act
+# a newer G-code supersedes one the tab has not read yet: its address is let go
+page.transfer(new['path'], 1.0, 'one', 'capture', 'k1', True); s1 = wait_for(posts, lambda m: m.get('cmd') == 'gcode_begin')
+page.transfer(old['path'], 1.0, 'two', 'capture', 'k2', True); s2 = wait_for(posts, lambda m: m.get('cmd') == 'gcode_begin')
+assert gone(s1['url']) and received(s2) == open(old['path'], encoding='utf-8').read(), 'only the newest is served'
+# no local server (OrcaSlicer refused it): over messages from the start, and the report says why
+hub = mod.camera_hub(); hub.share_data = lambda *a, **k: ''; err0, hub.error = hub.error, 'PermissionError: refused'
+try:
+    page.transfer(new['path'], 1.0, 'three', 'capture', 'k3', True); s3 = wait_for(posts, lambda m: m.get('cmd') == 'gcode_begin')
+    assert not s3.get('url') and received(s3) == text_new, s3
+    assert 'last time over messages: no local server (PermissionError: refused)' in '\n'.join(page.activity())
+finally:
+    del hub.share_data; hub.error = err0
+print('the tab cannot read the local server, or there is none: the G-code comes over messages: ok')
 page.on_message({'cmd': 'load_capture', 'id': old['id'], 'quiet': True})        # any saved slice can be asked for
 assert wait_for(posts, lambda m: m.get('cmd') == 'gcode_begin')['cid'] == old['id']
 drain(posts)
@@ -155,11 +215,7 @@ res = wait_for(posts, lambda m: m.get('cmd') == 'live_pick_result')
 assert res['found'] and not res['same'] and res['stamp'] == 'k' + A['id'] and res['sent'] is True and res['name'] == 'Cube_PLA', res
 begin = wait_for(posts, lambda m: m.get('cmd') == 'gcode_begin')
 assert begin['stamp'] == 'k' + A['id'] and begin['name'] == 'Cube_PLA' and begin['size'] == len(text_a), begin
-parts = {}
-while len(parts) < begin['chunks']:
-    m = wait_for(posts, lambda m: m.get('cmd') == 'gcode_chunk'); parts[m['i']] = m['data']
-assert ''.join(parts[i] for i in range(len(parts))) == text_a, 'the picked G-code arrives intact'
-wait_for(posts, lambda m: m.get('cmd') == 'gcode_end')
+assert received(begin) == text_a, 'the picked G-code arrives intact'
 page.on_message({'cmd': 'live_pick', 'job': 'Cube', 'total': 50, 'have': res['stamp']})     # already showing it
 res2 = wait_for(posts, lambda m: m.get('cmd') == 'live_pick_result')
 assert res2['found'] and res2['same'], res2
@@ -233,7 +289,7 @@ assert page.pick_source(allow_temp=False)[0] != cur['path'], 'without `current`,
 def loaded(**kw):
     drain(posts); page.on_message(dict({'cmd': 'load_latest'}, **kw))
     b = wait_for(posts, lambda m: m.get('cmd') == 'gcode_begin')
-    wait_for(posts, lambda m: m.get('cmd') == 'gcode_end')
+    received(b)
     return b
 
 

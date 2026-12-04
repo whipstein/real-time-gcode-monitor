@@ -37,7 +37,8 @@ def pump(pg, until, timeout=240):
     return False
 g = open('bambu.gcode').read()
 with sync_playwright() as p:
-    b = p.chromium.launch(args=["--use-gl=swiftshader", "--enable-webgl", "--ignore-gpu-blocklist"])
+    b = p.chromium.launch(args=["--use-gl=swiftshader", "--enable-webgl", "--ignore-gpu-blocklist",   # (the tab reads the G-code from the plugin's local server: Chrome's local-network permission off, as in OrcaSlicer's WebKit view)
+        "--disable-features=LocalNetworkAccessChecks,PrivateNetworkAccessSendPreflights,PrivateNetworkAccessRespectPreflightResults,BlockInsecurePrivateNetworkRequests"])
     pg = b.new_page(viewport={'width': 1000, 'height': 640})
     pg.on('pageerror', lambda e: errs.append('pageerror: ' + str(e)))
     pg.on('console', lambda m: errs.append(m.text) if m.type == 'error' else None)

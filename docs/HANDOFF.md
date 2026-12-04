@@ -1,4 +1,4 @@
-# Handoff: state of version 2.0.0 (local build 74, 1 Dec 2026)
+# Handoff: state of version 2.0.0 (local build 76, 4 Dec 2026)
 
 This picks up where a long Claude session left off. It worked in builds: each one a tested change Matt deployed to OrcaSlicer 2.5.1 on
 his Mac and tried on his printers. Read `CLAUDE.md` first for how to build, test and ship a change.
@@ -41,6 +41,22 @@ access codes, learned timing and settings), the tab and capture capability names
 refer to the capture step by name) or the localStorage key. `tools/deploy_local.py` also accepts an install still named
 "Real G-code Playback Local". User-facing notes are in `CHANGELOG.md` and `src/changelog.json` (v2.0.0).
 
+## Since 2.0.0 (unreleased)
+
+| Build | What |
+|---|---|
+| 75 | **G-code over the local server.** `transfer` reads the file, hands the bytes to `CameraHub.share_data` (served from memory, once, then dropped) and posts `gcode_begin` with a `url`; the page reads it (`gcodeRead`: size check, 20 s stall limit) and on any failure sends `gcode_fallback`, and the plugin re-sends that file in chunks the old way. Reports: "G-code from the plugin" (tab), "G-code to the tab" (plugin). Tests: `gcode_stream_page_test.py` (new), `camera_hub_test.py`, `live_capture_test.py`; every page test that loads G-code from the real plugin (`sent_page_test`, `model_page_test`, `shell_pieces_page_test`, `plugin_harness`, `harness2`, `plugin_export_e2e`) now launches Chromium with the local-network flags |
+| 76 | **Prints sent from Bambu Studio** (or Bambu Handy, Bambu's cloud, the printer's screen): OrcaSlicer never sees them, so the G-code comes from the printer over FTPS (`fetch_from_printer`). It now lists every folder (`/cache` for cloud prints, `/` for LAN sends, `/sdcard/cache`) with LIST (`printer_files`, `parse_list_line`: sizes and times; NLST when LIST fails), matches names the printer's way (`_file_key`, `job_keys`: an X1/X2D cloud print's `gcode_file` is `/data/Metadata/plate_1.gcode`, which names no file), reads the named files newest first until one has the job's layers, else the printer's 2 newest files keeping only a plate with the job's layers. A file not there yet (X1-class printers write it seconds into the print) is asked again after `FETCH_SOON` (20 s), and the tab re-asks when the pick result carries `retry` (6 times at most). The printer's copy wins once read (`printer_copy`, in `pick_worker` and `match_recording`). Matt saw build 75 replay the last OrcaSlicer slice for a Bambu Studio print. Now a slice with the printer's layer count is checked against the printer's file (`foreign_print`) when OrcaSlicer sent no slice to that printer around the print's start (`started`: the printer's `gcode_start_time`, else the plugin's recording start `rec_at`; window 30 min before to 2 min after). It is never checked when it was sent to that printer and is named like the job, so a printer clock that is off cannot undo OrcaSlicer's own sends. With no start time, the check runs when the slice was never sent there, is named unlike the job, and OrcaSlicer sent nothing in the last 30 min. When the printer's file is not there yet, the slice stays for now, marked `recheck`. Background learning reads the printer's copy for a recording no slice fits (`fetch_for_recording`, only when the tab asks). Live status carries `origin` (`print_type`). Reports: "printer's job" (tab), "the last look on the printer" (plugin). Tests: `bambu_studio_print_test.py`, `bambu_studio_page_test.py` |
+
+`CHANGELOG.md` has an *Unreleased* section; `src/changelog.json` gets the line when Matt asks for the next release.
+
+Build 75 was tested on Matt's Mac (Playwright + Chromium in a Python 3.12 venv, with Pillow and numpy). Three tests also fail there on an
+unchanged v2.0.0 (HEAD `c5f345b`), so build 75 did not cause them, but they need a look:
+- `debug_page_test.py`: the "errors at the crossings" check, always 3.4-5.9 s against its 2.5 s median limit.
+- `rtsp_camera_test.py`: 20 of 30 video pictures arrive, every time, under Python 3.12 and 3.14.
+- `sent_page_test.py` section 7 (flaky, about 4 runs in 5): the real plugin's own "no slice found" answer for the 57-layer job can arrive
+  after the test's injected "searching" message, so the badge already says "no saved slice". The test should wait for that answer first.
+
 ## Open items
 
 Things Matt still has to confirm on the X2D (each was taken from the Home Assistant Bambu Lab integration, `greghesp/ha-bambulab`, and could
@@ -55,8 +71,13 @@ Known gaps and ideas:
 - **X2D per-layer lead.** Before build 68 the replay ran a steady ~30 s ahead of the X2D at each layer change. Build 68's alignment fix
   removed most of the error on the one recorded print (rms 12 s → 4.5 s); if a lead remains, get a Live debug recording
   (Options → Record Live debug data) and replay it with `node tools/replay_debug.js LOG GCODE --layers`.
-- **G-code over messages.** `PlaybackPage.transfer` still sends the G-code to the page as chunked messages (scripts evaluated by
-  OrcaSlicer). Large prints (50-100 MB) are a memory risk; serve them from `CameraHub` the way background learning does (`hub.share`).
+- **Prints from Bambu Studio** (build 76): to confirm on the A1 and the X2D, with a print sent from Bambu Studio both over the cloud and
+  over LAN: Live finds the print (badge shows its name, not "no saved slice"), and the plugin's report has "-- the last look on the printer"
+  ending in "read". The LIST format of Bambu's FTP server was taken from `ls -l` style listings (ha-bambulab parses the same); if a printer
+  answers LIST differently the plugin falls back to names only (NLST), which still finds a file named like the job but cannot pick the
+  newest file when none is. If it still fails, ask for the problem report: the "plate files" section lists what was looked at.
+- **G-code over messages:** done in build 75 (see above). Still to confirm on Matt's Mac: the problem report's "G-code from the plugin"
+  line should say "over the local server". If it says "over messages", the reason is on the same line.
 - **Time left while Live** could use the measured pace (the tracker's `k`) rather than the plan's remaining time.
 - **Stage numbers on the X2D** are its `gcode_claim_action` codes (2 heat bed, 13 homing, 11/73/74 plate checks, 4 loading filament in the
   start, 54 bed leveling, 39 nozzle offset calibration, 51 load line, 0/255 printing). `STAGES` in plugin.py names the A1's; the X2D's

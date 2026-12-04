@@ -474,7 +474,7 @@ def current_capture(metas=None, dev=None):
     return max(sent, key=_last_sent) if sent else None
 
 
-_LIVE_JOB = {"time": 0.0, "job": "", "file": "", "total": 0, "fit": ""}      # the printer's job the last time the tab looked for its slice
+_LIVE_JOB = {"time": 0.0, "job": "", "file": "", "total": 0, "fit": "", "origin": ""}      # the printer's job the last time the tab looked for its slice
 _SENT_EVENTS = []                  # (time, source, the job's name, the slice it was tied to, why): what each print or send job was tied to
 
 
@@ -1066,10 +1066,17 @@ FTPS_PORT = 990
 FTPS_USER = "bblp"
 FETCH_MAX_BYTES = 160 * 1024 * 1024
 FETCH_RETRY = 300.0                # s before a fetch from the printer that did not work is tried again
+FETCH_SOON = 20.0                  # s before the printer is asked again for a job's file it did not have (yet): an X1-class printer writes the
+                                   # file of a print sent from Bambu Studio or Bambu's cloud some seconds after the print has started
+FETCH_TRIES = 4                    # files read from the printer at most in one look
+FETCH_ANY_MAX = 2                  # when no file there is named like the job: its newest files, kept only for a plate with the job's layers
 NAMED_RETRY = 60.0                 # s before the plate files are looked at again for a job whose layer count is not known yet
 _NAMED_LOOKED = {}
-_FETCH_FAILED = {}
+_FETCH_FAILED = {}                 # job -> time before which the printer is not asked again for it
+_FETCH_SEEN = set()                # (file on the printer, its size): read already, whatever was kept of it
+_FETCH_LAST = {"key": "", "what": "", "time": 0.0}       # how the last look at the printer ended: read, missing, unmatched, failed, busy
 _FETCH_LOCK = threading.Lock()     # one read from the printer at a time
+_PRINTER_FOLDERS = ("/cache", "/", "/sdcard/cache")      # where printers keep the files they print (a cloud print's in /cache)
 
 
 def note_file_event(event, ctx):
@@ -1327,73 +1334,172 @@ def printer_file_names(file, job):
     return out
 
 
-def fetch_from_printer(cfg, file, job, total):
-    """The printer is on a job whose G-code no saved slice has, and no plate file on disk held it: read the printer's own copy of the plate
-    file (FTPS, as Live reads its status: the same address and access code) and save its plates. -> the new slices' facts."""
+def _file_key(name):
+    """A file's or a job's name the way the printer's and the slicers' spellings of it compare: no folder, no .gcode.3mf / .3mf / .gcode,
+    letters and digits only (Bambu Studio, Bambu's cloud and the printer write spaces and some other characters of a name as others)."""
+    base = os.path.basename(str(name or "").replace("\\", "/").strip())
+    stem = re.sub(r"(\.gcode)?\.3mf$|\.gcode$", "", base, flags=re.I)
+    return _norm(stem) or stem.lower()
+
+
+def job_keys(file, job):
+    """The keys (_file_key) of the names the printer gives its job. A file name that is the plate's G-code inside the file (an X1 or X2D on a
+    print sent from Bambu Studio or the cloud says /data/Metadata/plate_1.gcode) names no file on its storage."""
+    out = []
+    for text in (file, job):
+        text = str(text or "").strip()
+        if text and not _PLATE_ENTRY_RE.search(text.replace("\\", "/")):
+            key = _file_key(text)
+            if key and key not in out:
+                out.append(key)
+    return out
+
+
+_LIST_RE = re.compile(r"^[-dl][-rwxsStT]{9}\S*\s+\d+\s+\S+\s+\S+\s+(\d+)\s+([A-Za-z]{3})\s+(\d{1,2})\s+(\d{1,2}:\d{2}|\d{4})\s+(.+)$")
+_MONTHS = {m: i for i, m in enumerate(("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"), 1)}
+
+
+def parse_list_line(line, now=None):
+    """One line of the printer's folder listing (LIST, as `ls -l` writes it) -> (name, size, time) or None. The time is the printer's clock,
+    good for telling its files' order only. A date without a year is in the last twelve months."""
+    found = _LIST_RE.match(str(line or "").rstrip("\r\n"))
+    if not found or found.group(2).lower() not in _MONTHS:
+        return None
+    size, month, day, when, name = int(found.group(1)), _MONTHS[found.group(2).lower()], int(found.group(3)), found.group(4), found.group(5)
+    now = time.time() if now is None else now
+    year, hour, minute = time.localtime(now).tm_year, 0, 0
+    if ":" in when:
+        hour, minute = (int(v) for v in when.split(":"))
+    else:
+        year = int(when)
+    try:
+        stamp = time.mktime((year, month, day, hour, minute, 0, 0, 0, -1))
+        if ":" in when and stamp > now + 2 * 86400:
+            stamp = time.mktime((year - 1, month, day, hour, minute, 0, 0, 0, -1))
+    except (OverflowError, ValueError):
+        stamp = 0.0
+    return name, size, float(stamp)
+
+
+def printer_files(ftp):
+    """The .3mf files in the printer's folders: [(path, size or None, time or 0)]. The listing (LIST) gives their sizes and times; a printer
+    that does not give it is asked for the names alone (NLST)."""
+    out, seen, now = [], set(), time.time()
+    for folder in _PRINTER_FOLDERS:
+        rows = []
+        try:
+            lines = []
+            ftp.retrlines("LIST " + folder, lines.append)
+            rows = [row for row in (parse_list_line(line, now) for line in lines[:3000]) if row]
+        except Exception:
+            rows = []
+        if not rows:
+            try:
+                rows = [(name, None, 0.0) for name in ftp.nlst(folder)[:3000]]
+            except Exception:
+                continue
+        for name, size, stamp in rows:
+            if not str(name).lower().endswith(".3mf"):
+                continue
+            path = name if "/" in name else folder.rstrip("/") + "/" + name
+            if path not in seen:
+                seen.add(path)
+                out.append((path, size, stamp))
+    return out
+
+
+def _layer_counts(meta):
+    return {meta.get("layers"), meta.get("layers_declared")} - {None}
+
+
+def fetch_from_printer(cfg, file, job, total, wait=0.0):
+    """The printer is on a job whose G-code no saved slice has, and no plate file on disk held it: read the printer's own copy of the job's
+    file (FTPS, as Live reads its status: the same address and access code) and save its plates. That is how a print sent from Bambu Studio,
+    Bambu Handy or Bambu's cloud is found: OrcaSlicer never had its G-code. The files named like the job are read first, newest first, in every
+    folder the printer keeps them in; when none is, its newest files, of which only a plate with the job's layer count is kept. A file not
+    there yet is asked for again soon (FETCH_SOON). `wait`: s to wait for another read from the printer to end. -> the new slices' facts."""
     host, code = str(cfg.get("host") or ""), str(cfg.get("code") or "")
-    names = printer_file_names(file, job)
+    keys = job_keys(file, job)
     key = f"{file}|{job}|{total}"
-    if not (host and code and names) or time.time() - _FETCH_FAILED.get(key, 0.0) < FETCH_RETRY:
+    if not (host and code and (keys or total > 0)) or time.time() < _FETCH_FAILED.get(key, 0.0):
         return []
-    if not _FETCH_LOCK.acquire(blocking=False):
+    got_lock = _FETCH_LOCK.acquire(timeout=wait) if wait > 0 else _FETCH_LOCK.acquire(blocking=False)
+    if not got_lock:
+        _FETCH_LAST.update(key=key, what="busy", time=time.time())
         return []
     clean = lambda text: str(text).replace(host, "<printer>").replace(code, "<code>")
+    said = ", ".join(printer_file_names(file, job)[:2]) or "the job"
     tmp = os.path.join(CAPTURE_DIR, "fetch.part")
     ftp = None
+
+    def ended(what, retry=0.0, note=""):
+        if note:
+            import_note(note)
+        if retry:
+            _FETCH_FAILED[key] = time.time() + retry
+        _FETCH_LAST.update(key=key, what=what, time=time.time())
     try:
         os.makedirs(CAPTURE_DIR, exist_ok=True)
         ftp = _FTP_OPEN(host, code)
-        want = {_norm(n) for n in names}
-        remote = None
-        for folder in ("/cache", "/", "/sdcard/cache"):
-            try:
-                listing = ftp.nlst(folder)
-            except Exception:
-                continue
-            remote = next((n for n in listing[:3000] if _norm(os.path.basename(n)) in want), None)
-            if remote:
-                remote = remote if "/" in remote else folder.rstrip("/") + "/" + remote
+        files = printer_files(ftp)
+        named = sorted((f for f in files if _file_key(f[0]) in keys), key=lambda f: -f[2])      # (stable: /cache first when no times)
+        others = sorted((f for f in files if f not in named and f[2] > 0), key=lambda f: -f[2])[:FETCH_ANY_MAX] if total > 0 else []
+        if not named and not others:
+            ended("missing", FETCH_SOON, f"the printer's storage has no file named like {said} (yet: asked again in {FETCH_SOON:.0f} s)")
+            return []
+        made, tries, fresh = [], 0, False
+        for path, size, _, is_named in [f + (True,) for f in named] + [f + (False,) for f in others]:
+            if tries >= FETCH_TRIES or (made and (total <= 0 or any(total in _layer_counts(m) for m in made))):
                 break
-        if not remote:
-            import_note("the printer's storage has no file named like " + ", ".join(names[:2]))
-            _FETCH_FAILED[key] = time.time()
-            return []
-        try:
-            ftp.voidcmd("TYPE I")
-            size = ftp.size(remote)
-        except Exception:
-            size = None
-        label = "printer:" + remote
-        stamp = float(size or 0)
-        if size is not None and any(m.get("from_file") == label and m.get("from_mtime") == stamp for m in list_captures()):
-            return []                               # this very file was read before
-        if size is not None and size > FETCH_MAX_BYTES:
-            import_note(f"{os.path.basename(remote)} on the printer: {size / 1e6:.0f} MB, too big to read")
-            _FETCH_FAILED[key] = time.time()
-            return []
-        got = [0]
-        with open(tmp, "wb") as out:
-            def block(data):
-                got[0] += len(data)
-                if got[0] > FETCH_MAX_BYTES:
-                    raise ValueError("more than the limit")
-                out.write(data)
-            ftp.retrbinary("RETR " + remote, block, 65536)
-        if stamp == 0:
-            stamp = float(got[0])
-        with _IMPORT_LOCK:
-            with zipfile.ZipFile(tmp) as zf:
-                new = save_plates(zf, label, stamp)
-        if not new:
-            import_note(f"{os.path.basename(remote)} on the printer: read ({got[0] / 1e6:.1f} MB), no new plate G-code in it")
-            _FETCH_FAILED[key] = time.time()
-        return new
+            if size is None:
+                try:
+                    ftp.voidcmd("TYPE I")
+                    size = ftp.size(path)
+                except Exception:
+                    size = None
+            label, stamp = "printer:" + path, float(size or 0)
+            if size is not None and ((label, stamp) in _FETCH_SEEN or any(m.get("from_file") == label and m.get("from_mtime") == stamp for m in list_captures())):
+                continue                                # this very file was read before
+            if size is not None and size > FETCH_MAX_BYTES:
+                import_note(f"{os.path.basename(path)} on the printer: {size / 1e6:.0f} MB, too big to read")
+                continue
+            tries, fresh = tries + 1, True
+            got = [0]
+            with open(tmp, "wb") as out:
+                def block(data):
+                    got[0] += len(data)
+                    if got[0] > FETCH_MAX_BYTES:
+                        raise ValueError("more than the limit")
+                    out.write(data)
+                ftp.retrbinary("RETR " + path, block, 65536)
+            if stamp == 0:
+                stamp = float(got[0])
+            _FETCH_SEEN.add((label, stamp))
+            with _IMPORT_LOCK:
+                with zipfile.ZipFile(tmp) as zf:
+                    new = save_plates(zf, label, stamp)
+            if not is_named:                            # not named like the job: only a plate with its layer count is the print
+                for meta in [m for m in new if total not in _layer_counts(m)]:
+                    drop_capture(meta)
+                new = [m for m in new if total in _layer_counts(m)]
+                import_note(f"{os.path.basename(path)} on the printer (one of its newest files; none is named like {said}): "
+                            + (f"plate with {total} layers saved" if new else f"no plate with {total} layers"))
+            elif not new:
+                import_note(f"{os.path.basename(path)} on the printer: read ({got[0] / 1e6:.1f} MB), no new plate G-code in it")
+            made.extend(new)
+        if made:
+            ended("read")
+        elif fresh:                                     # read, and not the print: the printer may not have written the job's own file yet
+            ended("unmatched", FETCH_SOON)
+        else:
+            _FETCH_LAST.update(key=key, what="read before", time=time.time())
+        return made
     except PermissionError:
+        _FETCH_LAST.update(key=key, what="refused", time=time.time())
         import_note("OrcaSlicer's permission gate refused the connection to the printer's file storage; answer its prompt and it will be tried again")
         return []
     except Exception as exc:
-        import_note("could not read the plate file from the printer: " + clean(f"{type(exc).__name__}: {str(exc)[:100]}"))
-        _FETCH_FAILED[key] = time.time()
+        ended("failed", FETCH_RETRY, "could not read the plate file from the printer: " + clean(f"{type(exc).__name__}: {str(exc)[:100]}"))
         return []
     finally:
         if ftp is not None:
@@ -1409,6 +1515,53 @@ def fetch_from_printer(cfg, file, job, total):
         except OSError:
             pass
         _FETCH_LOCK.release()
+
+
+def foreign_print(meta, job, file, dev="", started=0.0):
+    """A slice picked for the printer's job by its layer count may not be the print: the print may have been sent from Bambu Studio, Bambu
+    Handy or Bambu's cloud (OrcaSlicer never saw it), of another model with as many layers or of the same project sliced there. Never when the
+    slice is the G-code of a send's plate file or was read from the printer, nor when it was sent to this printer and is named like the job.
+    When the printer says when its print started (`started`, s): when OrcaSlicer sent neither it nor any other slice to this printer around
+    then (REC_SENT_BEFORE_S before to two minutes after). Otherwise: when it was never sent to this printer and is named unlike the job, and
+    OrcaSlicer sent no print a short while ago (then the job is that send's, and its name is often not the slice's).
+    -> True when the printer's own file of the job should be looked for."""
+    keys = job_keys(file, job)
+    if not (keys or started > 0) or float(meta.get("send_mtime") or 0) > 0 or str(meta.get("from_file") or "").startswith("printer:"):
+        return False
+    here = lambda x: not dev or not _dev(x.get("dev")) or _dev(x.get("dev")) == _dev(dev)     # (sent to this printer, or to one OrcaSlicer did not name)
+    marks = meta.get("sent") or []
+    names = [_norm(os.path.basename(str(meta.get("name") or "")))] + [_norm(x.get("job")) for x in marks]
+    named = any(_names_match(k, n) for k in keys for n in names)
+    if named and any(here(x) for x in marks):
+        return False                                     # (a printer whose clock is off cannot make OrcaSlicer's own send look foreign)
+    if started > 0:
+        around = lambda m: any(here(x) and started - REC_SENT_BEFORE_S <= float(x.get("t") or 0) <= started + 120.0 for x in m.get("sent") or [])
+        return not around(meta) and not any(around(m) for m in list_captures())
+    sends = [r for r in _SENT_EVENTS if r[1] != "printer"]
+    if sends and time.time() - sends[-1][0] <= RETIE_WINDOW:
+        return False                                     # OrcaSlicer sent a print a short while ago: that is the job (retie_sent moves its tie)
+    return not named and not any(here(x) for x in marks)
+
+
+def fetch_again_in(file, job, total):
+    """When the tab should look again for a job the printer did not have the file of (s), 0 when looking again would not help."""
+    if _FETCH_LAST["key"] != f"{file}|{job}|{total}" or _FETCH_LAST["what"] not in ("missing", "unmatched", "busy"):
+        return 0.0
+    return max(5.0, _FETCH_FAILED.get(_FETCH_LAST["key"], 0.0) - time.time()) + 2.0
+
+
+def printer_copy(metas, job, file, total, pct=-1, remain=-1, speed=0.0):
+    """The slice read from the printer's own file of this job (see fetch_from_printer): the file is named like the job and the plate has the
+    printer's layer count, and a timeline the printer's percent and minutes left do not contradict. That is what the printer prints, whatever
+    else was sent or sliced. The newest such, None when there is none."""
+    keys = job_keys(file, job)
+    if not keys or total <= 0:
+        return None
+    for meta in metas:
+        src = str(meta.get("from_file") or "")
+        if src.startswith("printer:") and _file_key(src[8:]) in keys and total in _layer_counts(meta) and not capture_misfit(meta, pct, remain, speed):
+            return meta
+    return None
 
 
 def temp_scan_lines(limit=15, scan_max=4000):
@@ -1778,6 +1931,15 @@ def fan_labels(serial, mode):
     return {"part": "Part fan", "aux": "Aux fan", "chamber": "Chamber fan", "right": "2nd aux fan", "mode": mode or ""}
 
 
+def print_started(value):
+    """The printer's gcode_start_time (s since 1970, as text) -> a time, or 0 when it is missing or makes no sense (an unset clock says 0 or 1970)."""
+    try:
+        t = float(value)
+    except (TypeError, ValueError):
+        return 0
+    return int(t) if 1.5e9 < t < time.time() + 86400 else 0
+
+
 class LiveFeed(threading.Thread):
     """Reads a Bambu Lab printer's status over its LAN-mode MQTT and posts a normalised version to the
     page: {state, layer, total, percent, remaining_min, job}. Reconnects by itself."""
@@ -1893,6 +2055,8 @@ class LiveFeed(threading.Thread):
                 "remaining_min": num("mc_remaining_time", -1), "line": num("mc_print_line_number", -1),
                 "job": str(r.get("subtask_name") or r.get("gcode_file") or "")[:120], "file": str(r.get("gcode_file") or "")[:120],
                 "task": "".join(str(r.get(k) or "") for k in ("task_id", "subtask_id") if str(r.get(k) or "") not in ("", "0"))[:60],
+                "origin": str(r.get("print_type") or "")[:20],       # how the print reached the printer: "cloud" (Bambu Studio, Handy), "local" (LAN)...
+                "started": print_started(r.get("gcode_start_time")),        # when the print started, by the printer's clock (s), 0 when not said
                 "nozzle": real("nozzle_temper"), "nozzle_target": real("nozzle_target_temper"),
                 # a two-nozzle printer's: each one's temperature and target, and which one prints (the top-level nozzle_temper is that one's)
                 "nozzles": ({side: ([float(v) for v in self.nozzles[i]] if i in self.nozzles else None) for i, side in ((1, "left"), (0, "right"))}
@@ -2062,11 +2226,15 @@ def rec_same_print(meta, st, now):
 REC_SENT_BEFORE_S = 1800.0          # a slice sent to the printer this long before a recorded print started may be that print
 
 
-def match_recording(serial, job, total, pct=-1, remain=-1, speed=0.0, start=0.0):
-    """The saved slice a recorded print printed: the one sent to that printer last before the print started (within REC_SENT_BEFORE_S), when
-    its layer count is the printer's; else chosen as the tab chooses for Live. Saved slices only: nothing is fetched or read outside the
-    plugin's folder in the background (no permission prompts). -> (capture id or None, why not)"""
+def match_recording(serial, job, total, pct=-1, remain=-1, speed=0.0, start=0.0, file=""):
+    """The saved slice a recorded print printed: one read from the printer's own file of that job (see printer_copy); else the one sent to that
+    printer last before the print started (within REC_SENT_BEFORE_S), when its layer count is the printer's; else chosen as the tab chooses for
+    Live. Saved slices only: nothing is fetched or read outside the plugin's folder in the background (no permission prompts).
+    -> (capture id or None, why not)"""
     metas = list_captures()
+    own = printer_copy(metas, job, file, total, pct, remain, speed)
+    if own is not None:
+        return _clean_cid(own["id"]), ""
     if serial and start and total > 0:
         sends = [(t, m) for m in metas for t in [max([float(x.get("t") or 0) for x in m.get("sent") or []
                                                       if _dev(x.get("dev")) == _dev(serial) and float(x.get("t") or 0) <= start + 60.0] or [0.0])]
@@ -2558,7 +2726,8 @@ class CameraHub:
     def __init__(self, ports=CAMERA_HUB_PORTS):
         self.ports, self.srv, self.port, self.token = ports, None, 0, uuid.uuid4().hex
         self.clients, self.lock, self.error, self.served = [], threading.Lock(), "", 0
-        self.files, self.files_served = {}, 0         # files the tab reads once (a recording and its G-code): key -> (path, expires, type)
+        # files the tab reads once (a recording and its G-code): key -> (path, expires, type); the path is bytes for a file held in memory
+        self.files, self.files_served = {}, 0
 
     def share(self, path, ctype="text/plain; charset=utf-8", ttl=900.0):
         """A file of this plugin's the tab may read, for a while, at an address only it is told. -> the address, '' without a server."""
@@ -2571,6 +2740,11 @@ class CameraHub:
             self.files = {k: v for k, v in self.files.items() if v[1] > now}
             self.files[key] = (path, now + ttl, ctype)
         return f"http://127.0.0.1:{self.port}/file/{self.token}/{key}"
+
+    def share_data(self, data, ctype="text/plain; charset=utf-8", ttl=120.0):
+        """Bytes already read (the G-code the tab is to show), for the tab to read once: served from memory, so a slice that is replaced on
+        disk meanwhile, or a temp folder only the main thread may read, makes no difference. Forgotten once read. -> the address, or ''."""
+        return self.share(bytes(data), ctype, ttl)
 
     def unshare(self, url):
         with self.lock:
@@ -2654,6 +2828,17 @@ class CameraHub:
         try:
             if entry is None or entry[1] < time.time():
                 raise FileNotFoundError(key)
+            if isinstance(entry[0], bytes):              # held in memory (share_data): read once, then let go of it
+                with self.lock:
+                    self.files.pop(key, None)
+                conn.settimeout(30.0)
+                conn.sendall((f"HTTP/1.1 200 OK\r\nContent-Type: {entry[2]}\r\nContent-Length: {len(entry[0])}\r\n" + cors + "Connection: close\r\n\r\n").encode())
+                view = memoryview(entry[0])
+                for at in range(0, len(view), 1 << 20):
+                    conn.sendall(view[at:at + (1 << 20)])
+                with self.lock:
+                    self.files_served += 1
+                return
             size = os.path.getsize(entry[0])
             with open(entry[0], "rb") as handle:
                 conn.settimeout(30.0)
@@ -4664,6 +4849,8 @@ class PlaybackPage(orca.pages.PagesPluginCapabilityBase):
         super().__init__()
         self.lock = threading.Lock()
         self.transfer_id = 0
+        self.transfer_url, self.transfer_last = "", None             # the G-code the tab is reading from the local server, and how to send it again
+        self.gcode_ways = {"server": 0, "unread": 0, "messages": 0, "why": ""}    # how the G-code reached the tab (diagnostics)
         self.slice_done_at = 0.0
         self.loading = False
         self.feed = None
@@ -4907,12 +5094,21 @@ class PlaybackPage(orca.pages.PagesPluginCapabilityBase):
                     self.rec_finish(meta, "skipped", "learned live in the tab" if meta.get("fg_rows") else "too short to learn from")
                     continue
                 cid = meta.get("cid")
+                p = meta.get("probe") or {}
+                rematch = lambda: match_recording(meta.get("serial", ""), meta.get("job", ""), int(meta.get("total") or 0), p.get("pct", -1),
+                                                  p.get("remain", -1), p.get("speed", 0.0), float(meta.get("start") or 0), meta.get("file", ""))
                 if not cid and meta.get("probe"):
-                    p = meta["probe"]
-                    cid, why = match_recording(meta.get("serial", ""), meta.get("job", ""), int(meta.get("total") or 0), p.get("pct", -1), p.get("remain", -1), p.get("speed", 0.0),
-                                               float(meta.get("start") or 0))
+                    cid, why = rematch()
                     meta["why"] = why
                 cap = next((m for m in list_captures() if _clean_cid(m.get("id")) == cid), None) if cid else None
+                got = self.fetch_for_recording(meta) if cap is None and meta.get("probe") else False
+                if got is None:
+                    self.post({"cmd": "rec_none", "why": "the printer's files are being read for Live; tried again later", "waiting": 1})
+                    return
+                if got:
+                    cid, why = rematch()                 # (a print sent from Bambu Studio or the cloud: its G-code was on the printer)
+                    meta["why"] = why
+                    cap = next((m for m in list_captures() if _clean_cid(m.get("id")) == cid), None) if cid else None
                 if cap is None or not os.path.isfile(cap.get("path") or ""):
                     self.rec_finish(meta, "skipped", meta.get("why") or ("its slice is no longer saved" if cid else "no saved slice fits it"))
                     continue
@@ -4929,6 +5125,25 @@ class PlaybackPage(orca.pages.PagesPluginCapabilityBase):
             self.post({"cmd": "rec_none", "why": "", "open": open_n})
         except Exception as exc:
             self.post({"cmd": "rec_none", "why": f"could not look: {str(exc)[:160]}"})
+
+    def fetch_for_recording(self, meta):
+        """A recorded print no saved slice fits (sent from Bambu Studio, Bambu Handy or Bambu's cloud: OrcaSlicer never had its G-code): read
+        the printer's own copy of the job's file, as Live does. Only while the tab asks for the next recording (it is open), never in the
+        background. -> True when a plate with the print's layer count was saved, None when another read from the printer kept it waiting."""
+        total = int(meta.get("total") or 0)
+        cfg = next((c for c in printers_of(self.config_dict().get(LIVE_KEY))[0] if c["id"] == meta.get("printer")), None)
+        if cfg is None or total <= 0:
+            return False
+        try:
+            made = fetch_from_printer(cfg, meta.get("file", ""), meta.get("job", ""), total, wait=60.0)
+        except Exception as exc:
+            import_note(f"a look on the printer for a recorded print failed ({type(exc).__name__}: {str(exc)[:100]})")
+            return False
+        if not made and _FETCH_LAST["what"] == "busy":
+            return None
+        if not made and _FETCH_LAST["what"] in ("missing", "unmatched", "read before"):
+            meta["why"] = (meta.get("why") or "no saved slice fits it") + "; the printer has no file of it with that layer count either"
+        return any(total in _layer_counts(m) for m in made)
 
     def rec_finish(self, meta, what, why="", rows=0):
         rec_remove(meta)
@@ -4974,10 +5189,13 @@ class PlaybackPage(orca.pages.PagesPluginCapabilityBase):
                            + (f", {e.get('rows')} stretches" if e.get("rows") else "") + (f" ({e.get('why')})" if e.get("why") else ""))
         except Exception as exc:
             out.append(f"  recordings: could not be listed ({type(exc).__name__})")
+        ways = getattr(self, "gcode_ways", None) or {"server": 0, "unread": 0, "messages": 0, "why": ""}
+        out.append(f"G-code to the tab: {ways['server'] - ways['unread']} over the local server, {ways['messages']} over messages"
+                   + (f" (last time over messages: {ways['why']})" if ways["messages"] and ways["why"] else ""))
         hub = _CAMERA_HUB["hub"]
         if hub is not None:
             out.append(f"camera stream: {'port ' + str(hub.port) if hub.srv is not None else 'not started (' + (hub.error or 'not asked') + ')'}, "
-                       f"{hub.readers()} reading now, {hub.served} served, " + ", ".join(f"{c.dropped} dropped" for c in hub.clients)
+                       f"{hub.readers()} reading now, {hub.served} served, {hub.files_served} files read, " + ", ".join(f"{c.dropped} dropped" for c in hub.clients)
                        + ("; pictures over messages (" + (getattr(self.camera, "why", "") or "no stream") + ")" if self.camera is not None and self.camera.fallback else ""))
         threads = [f"{t.name}{'' if t.daemon else ' (not a daemon)'}" for t in threading.enumerate() if t is not threading.main_thread()]
         out.append("threads in this Python: " + (", ".join(sorted(threads)) or "none besides the main one"))
@@ -5058,6 +5276,8 @@ class PlaybackPage(orca.pages.PagesPluginCapabilityBase):
                     threading.Thread(target=self.send_capture, args=(_clean_cid(cur["id"]), True), daemon=True).start()
             elif cmd == "load_capture":
                 threading.Thread(target=self.send_capture, args=(_clean_cid(msg.get("id")), bool(msg.get("quiet", True))), daemon=True).start()
+            elif cmd == "gcode_fallback":                  # the tab could not read the G-code from the local server
+                threading.Thread(target=self.gcode_fallback, args=(msg,), daemon=True, name="playback-gcode").start()
             elif cmd == "load_encoders":
                 threading.Thread(target=self.send_encoders, args=(str(msg.get("id", ""))[:40],), daemon=True).start()
             elif cmd in ("save_begin", "save_chunk", "save_end"):
@@ -5422,27 +5642,74 @@ class PlaybackPage(orca.pages.PagesPluginCapabilityBase):
             return meta["path"], meta["mtime"], meta.get("name") or "Latest slice", "capture", f"c{meta['mtime']:.3f}"
         return None
 
-    def transfer(self, path, mtime, name, how, stamp, quiet):
-        """Send one G-code file to the page in chunks; a newer transfer supersedes this one."""
+    def transfer(self, path, mtime, name, how, stamp, quiet, by_messages=False):
+        """Send one G-code file to the page; a newer transfer supersedes this one. The tab reads it from the local server (CameraHub):
+        every message is a script OrcaSlicer's web view compiles and keeps, and a print of 50-100 MB sent that way stayed in its memory.
+        Only when there is no server, or the tab could not read from it (it says so: gcode_fallback), does it go in chunks over messages."""
         stable(path)
-        with open(path, "r", encoding="utf-8", errors="replace") as handle:
-            text = handle.read()
+        with open(path, "rb") as handle:
+            data = handle.read()
         with self.lock:
             self.transfer_id += 1
             tid = self.transfer_id
-        chunks = [text[i:i + CHUNK_CHARS] for i in range(0, len(text), CHUNK_CHARS)] or [""]
+            old, self.transfer_url = self.transfer_url, ""
+            self.transfer_last = (tid, path, mtime, name, how, stamp, quiet)
+        hub = _CAMERA_HUB["hub"] if by_messages else camera_hub()
+        if old and hub is not None:
+            hub.unshare(old)                                      # the one before was never read (or was read already): let it go
         cid = ""
         if how == "capture" and os.path.dirname(os.path.abspath(path)) == os.path.abspath(CAPTURE_DIR):
             base = os.path.splitext(os.path.basename(path))[0]
             cid = "" if base == "latest" else _clean_cid(base)          # which saved slice this is (its model is kept under it)
-        self.post({"cmd": "gcode_begin", "id": tid, "name": name, "size": len(text),
-                   "chunks": len(chunks), "when": when_text(mtime), "source": how, "stamp": stamp, "cid": cid})
+        head = {"cmd": "gcode_begin", "id": tid, "name": name, "when": when_text(mtime), "source": how, "stamp": stamp, "cid": cid}
+        url = ""
+        if not by_messages:
+            try:
+                url = hub.share_data(data)
+            except Exception as exc:
+                hub.error = f"{type(exc).__name__}: {str(exc)[:120]}"
+            if not url:
+                self.gcode_ways["why"] = "no local server (" + (hub.error or "not started") + ")"
+        if url:
+            with self.lock:
+                if tid != self.transfer_id:
+                    hub.unshare(url)
+                    return                # a newer request superseded this one
+                self.transfer_url = url
+                self.gcode_ways["server"] += 1
+            self.post(dict(head, url=url, size=len(data), chunks=0, reload=quiet))
+            return
+        text = data.decode("utf-8", errors="replace")
+        del data
+        chunks = [text[i:i + CHUNK_CHARS] for i in range(0, len(text), CHUNK_CHARS)] or [""]
+        with self.lock:
+            self.gcode_ways["messages"] += 1
+        self.post(dict(head, size=len(text), chunks=len(chunks)))
         for index, part in enumerate(chunks):
             with self.lock:
                 if tid != self.transfer_id:
                     return            # a newer request superseded this one
             self.post({"cmd": "gcode_chunk", "id": tid, "i": index, "data": part})
         self.post({"cmd": "gcode_end", "id": tid, "reload": quiet})
+
+    def gcode_fallback(self, msg):
+        """The tab could not read the G-code from the local server: send that same file the old way, in chunks over messages."""
+        why = str(msg.get("why") or "")[:160]
+        with self.lock:
+            last = self.transfer_last
+            if last is None or msg.get("id") != last[0]:
+                return                                            # an older one: a newer G-code is on its way already
+            url, self.transfer_url = self.transfer_url, ""
+            self.gcode_ways["why"] = "the tab could not read it from the local server (" + (why or "no reason given") + ")"
+            self.gcode_ways["unread"] += 1
+        hub = _CAMERA_HUB["hub"]
+        if url and hub is not None:
+            hub.unshare(url)
+        _, path, mtime, name, how, stamp, quiet = last
+        try:
+            self.transfer(path, mtime, name, how, stamp, quiet, by_messages=True)
+        except Exception as exc:
+            self.post({"cmd": "error", "quiet": quiet, "message": f"Could not load the slice: {str(exc)[:240]}"})
 
     def send_capture(self, cid, quiet):
         """One saved slice, by its id (a print was just sent: the tab asks for that slice)."""
@@ -5469,14 +5736,19 @@ class PlaybackPage(orca.pages.PagesPluginCapabilityBase):
                 return -1.0
         threading.Thread(target=self.pick_worker, args=(str(msg.get("job") or "")[:200], total, str(msg.get("have") or "")[:60],
                                                         str(msg.get("file") or "")[:200], str(msg.get("state") or "")[:20],
-                                                        number("pct"), number("remain"), max(0.0, number("speed"))),
+                                                        number("pct"), number("remain"), max(0.0, number("speed")), str(msg.get("origin") or "")[:20],
+                                                        max(0.0, number("started"))),
                          daemon=True, name="playback-pick").start()
 
-    def find_plate_print(self, job, file, total, pct=-1, remain=-1, note=None, speed=0.0, unfit=False):
+    def find_plate_print(self, job, file, total, pct=-1, remain=-1, note=None, speed=0.0, unfit=False, other=None, dev=None):
         """The printer's job has a layer count no saved slice has, or (`unfit`) only slices whose timeline the printer's percent and minutes
-        left contradict (another plate of the project with the same layer count). A plate file that is sent is never sliced, so look for its
-        G-code: in OrcaSlicer's temp folder, in the plate file itself on disk, and last on the printer. -> pick_capture's answer."""
+        left contradict (another plate of the project with the same layer count), or (`other`) only a slice named otherwise that was never sent
+        to this printer (a print sent from Bambu Studio or Bambu's cloud of a model with the same layer count). A plate file that is sent is
+        never sliced, and a print sent from elsewhere never reached OrcaSlicer, so look for its G-code: in OrcaSlicer's temp folder, in the
+        plate file itself on disk, and last on the printer. What a look saved wins. -> pick_capture's answer (`note["retry"]`: when the tab
+        should ask again, because the printer did not have the job's file yet)."""
         what = (f"the saved slice with {total} layers does not fit the printer's percent and minutes left" if unfit
+                else f"the saved slice with {total} layers is named \"{other.get('name', '')[:60]}\" and was not sent to this printer" if other is not None
                 else f"none of the saved slices has {total} layers")
         self.post({"cmd": "live_pick_result", "found": False, "searching": True, "job": job, "total": total,
                    "reason": f"{what}; looking for this print's G-code in its plate file and on the printer..."})
@@ -5484,13 +5756,20 @@ class PlaybackPage(orca.pages.PagesPluginCapabilityBase):
                  lambda: fetch_from_printer(active_printer(self.config_dict().get(LIVE_KEY)), file, job, total))
         for step in steps:
             try:
-                if step():
-                    best, why = pick_capture(list_captures(), job, total, pct, remain, note)
-                    if best is not None and not (unfit and capture_misfit(best, pct, remain, speed)):
+                new = step()
+                if new:
+                    ids = {str(m.get("id")) for m in new} if isinstance(new, list) else set()
+                    mine = next((m for m in list_captures() if str(m.get("id")) in ids and total in _layer_counts(m)
+                                 and not capture_misfit(m, pct, remain, speed)), None)          # (the print's own file: it, not a namesake)
+                    best, why = pick_capture(list_captures(), job, total, pct, remain, note, prefer=mine, dev=dev)
+                    if best is not None and not (unfit and capture_misfit(best, pct, remain, speed)) and (other is None or mine is not None):
                         return best, ""
             except Exception as exc:
                 import_note(f"a look for the plate file failed ({type(exc).__name__}: {str(exc)[:100]})")
-        return pick_capture(list_captures(), job, total, pct, remain, note)
+        if note is not None:
+            note["retry"] = fetch_again_in(file, job, total)
+        own = printer_copy(list_captures(), job, file, total, pct, remain, speed)
+        return pick_capture(list_captures(), job, total, pct, remain, note, prefer=own, dev=dev)
 
     def find_named_plate(self, job, file):
         """The printer is on a job but does not say its layer count yet (it is preparing). A plate file named like the job may be on disk:
@@ -5510,10 +5789,10 @@ class PlaybackPage(orca.pages.PagesPluginCapabilityBase):
         except Exception:
             return ""
 
-    def pick_worker(self, job, total, have, file="", state="", pct=-1.0, remain=-1.0, speed=0.0):
+    def pick_worker(self, job, total, have, file="", state="", pct=-1.0, remain=-1.0, speed=0.0, origin="", started=0.0):
         dev = self.active_serial()
         try:
-            _LIVE_JOB.update(time=time.time(), job=job, file=file, total=total, fit="")
+            _LIVE_JOB.update(time=time.time(), job=job, file=file, total=total, fit="", origin=origin)
             note = {}
             metas = list_captures()
             ident = None
@@ -5523,8 +5802,13 @@ class PlaybackPage(orca.pages.PagesPluginCapabilityBase):
                 ident = identified_send(metas, total, pct, remain, speed, dev=dev)
             except Exception as exc:
                 import_note(f"a look at the plate files of sends failed ({type(exc).__name__}: {str(exc)[:100]})")
-            best, why = pick_capture(metas, job, total, pct, remain, note, prefer=ident, dev=dev)
-            if best is not None and total > 0 and capture_misfit(best, pct, remain, speed):
+            own = None if ident is not None else printer_copy(metas, job, file, total, pct, remain, speed)    # read from the printer's own file before
+            best, why = pick_capture(metas, job, total, pct, remain, note, prefer=ident or own, dev=dev)
+            if best is not None and total > 0 and own is None and ident is None and foreign_print(best, job, file, dev, started):
+                # the only slice with the printer's layer count is named otherwise and was never sent to this printer: the print was most likely
+                # sent from Bambu Studio, Bambu Handy or Bambu's cloud (OrcaSlicer never saw it). The printer's own file says; failing that, it stays.
+                best, why = self.find_plate_print(job, file, total, pct, remain, note, speed, other=best, dev=dev)
+            elif best is not None and total > 0 and own is None and capture_misfit(best, pct, remain, speed):
                 # the layer count fits but the printer's own time does not (another plate of the project, sliced earlier, has it too): the
                 # print's G-code was never saved, a plate file's perhaps. Look for it; if there is none, the slice stays but is said to not fit.
                 best, why = self.find_plate_print(job, file, total, pct, remain, note, speed, unfit=True)
@@ -5533,7 +5817,8 @@ class PlaybackPage(orca.pages.PagesPluginCapabilityBase):
             elif total <= 0 and (job or file) and self.find_named_plate(job, file):      # not known yet: a plate file named like the job
                 best, why = pick_capture(list_captures(), job, total, pct, remain, note, dev=dev)
             if best is None:
-                self.post({"cmd": "live_pick_result", "found": False, "reason": why, "job": job, "total": total})
+                self.post({"cmd": "live_pick_result", "found": False, "reason": why, "job": job, "total": total,
+                           "retry": round(note.get("retry") or 0.0, 1)})
                 return
             stamp = "k" + str(best["id"])
             exact = ident is not None and str(best["id"]) == str(ident["id"])
@@ -5548,7 +5833,8 @@ class PlaybackPage(orca.pages.PagesPluginCapabilityBase):
             self.post({"cmd": "live_pick_result", "found": True, "same": stamp == have, "stamp": stamp, "name": best.get("name", ""),
                        "layers": best.get("layers"), "sent": bool(best.get("sent")) or retied, "when": when_text(best["mtime"]),
                        "alike": int(note.get("same") or 0), "timed": bool(note.get("timed")) or exact, "misfit": misfit,
-                       "recheck": misfit or (not known and bool(capture_timeline(best)))        # look again when the printer's numbers are in / have changed
+                       "recheck": misfit or bool(note.get("retry"))                              # (the printer's own file of the job was not there yet)
+                       or (not known and bool(capture_timeline(best)))        # look again when the printer's numbers are in / have changed
                        or (not exact and time.time() - _SEND_STATE["refused"] < 120.0)})        # or when OrcaSlicer's prompt for the plate file is answered
             if stamp != have:
                 self.transfer(best["path"], best["mtime"], best.get("name") or "Print on the printer", "capture", stamp, True)
@@ -5787,9 +6073,14 @@ def report_text(page):
     out.extend(plate_file_report())
     if _LIVE_JOB["time"]:
         out.append(f"-- the printer's job when the tab last looked for its slice ({max(0, time.time() - _LIVE_JOB['time']):.0f} s ago): "
-                   f"name \"{_LIVE_JOB['job']}\", file \"{_LIVE_JOB['file']}\", {_LIVE_JOB['total']} layers")
+                   f"name \"{_LIVE_JOB['job']}\", file \"{_LIVE_JOB['file']}\", {_LIVE_JOB['total']} layers"
+                   + (f", the printer calls it a {_LIVE_JOB['origin']} print" if _LIVE_JOB.get("origin") else ""))
         if _LIVE_JOB.get("fit"):
             out.append("   " + _LIVE_JOB["fit"])
+    if _FETCH_LAST["time"]:
+        out.append(f"-- the last look on the printer for a print's file ({max(0, time.time() - _FETCH_LAST['time']):.0f} s ago): {_FETCH_LAST['what']}"
+                   f" (job {_FETCH_LAST['key'].split('|')[1][:80]!r}, {_FETCH_LAST['key'].rsplit('|', 1)[-1]} layers)"
+                   + (f"; asked again in {max(0.0, _FETCH_FAILED.get(_FETCH_LAST['key'], 0) - time.time()):.0f} s" if _FETCH_FAILED.get(_FETCH_LAST['key'], 0) > time.time() else ""))
     out.append("")
     out.append("-- running for the tab")
     out.extend(page.activity())

@@ -76,7 +76,8 @@ first_text = open('bambu.gcode').read()
 second_text = first_text + '; infill 25%\n'                      # the same model with other settings: same layers, other G-code
 
 with sync_playwright() as p:
-    b = p.chromium.launch(args=["--use-gl=swiftshader", "--enable-webgl", "--ignore-gpu-blocklist"])
+    b = p.chromium.launch(args=["--use-gl=swiftshader", "--enable-webgl", "--ignore-gpu-blocklist",       # (the tab reads the G-code from the plugin's local server: Chrome's own local-network permission off, OrcaSlicer's WebKit view has none)
+                                "--disable-features=LocalNetworkAccessChecks,PrivateNetworkAccessSendPreflights,PrivateNetworkAccessRespectPreflightResults,BlockInsecurePrivateNetworkRequests"])
     pg = b.new_page(viewport={'width': 1400, 'height': 860})
     pg.on('console', lambda m: errs.append(m.text) if m.type == 'error' else None)
     pg.on('pageerror', lambda e: errs.append('pageerror: ' + str(e)))
