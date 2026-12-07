@@ -212,7 +212,7 @@ def note_save(text):
 
 
 DEFAULT_PREFS = {"speed": 10, "color": "feature", "travel": False, "layerOnly": False, "follow": False,
-                 "motion": "auto", "lines": "fat", "timing": "aligned", "head": True, "gantry": True, "shade": "tube", "flags": {}, "pauseOnLeave": True, "pip": {}, "fixed": False, "printerCard": True, "shadow": False, "swapMouse": False, "drag": {}, "reverseWheel": False, "aa": "browser", "soften": False, "softenMode": "off", "dbgDir": "", "learn": True, "timeModel": {}, "pastLook": "ghost", "timeShow": "elapsed", "view": {}, "viewDefault": "iso", "camView": {}, "camViewBy": {}, "learnBackground": True}
+                 "motion": "auto", "lines": "fat", "timing": "aligned", "head": True, "gantry": True, "shade": "tube", "flags": {}, "pauseOnLeave": True, "pip": {}, "fixed": False, "printerCard": True, "shadow": False, "swapMouse": False, "drag": {}, "reverseWheel": False, "aa": "browser", "soften": False, "softenMode": "off", "dbgDir": "", "learn": True, "timeModel": {}, "pastLook": "ghost", "timeShow": "elapsed", "view": {}, "viewDefault": "iso", "camView": {}, "camViewBy": {}, "learnBackground": True, "viewBy": {}}
 
 SETUP_HINT = {
     "title": "One-time setup for automatic loading",
@@ -518,6 +518,12 @@ label.inline { display: inline-flex; align-items: center; gap: 5px; color: var(-
 #viewbtns button.on { border-color: var(--accent); }
 /* the outline of the camera's picture in the Cam view, and the rest of the window a little darker */
 
+#unknown { inset: 0; display: grid; place-items: center; background: var(--bg); }
+#unknown[hidden] { display: none; }
+#unknown .box { max-width: 520px; text-align: center; padding: 26px; }
+#unknown h2 { margin: 0 0 8px; font-size: 17px; }
+#unknown p { color: var(--muted); margin: 0 0 10px; }
+#unknown .hint { font-size: 12px; }
 #empty { inset: 0; display: grid; place-items: center; pointer-events: auto; background: var(--bg); overflow: auto; }
 #empty .box { width: 100%; max-width: 520px; box-sizing: border-box; text-align: center; padding: 26px; }
 #empty h2 { margin: 12px 0 6px; font-size: 17px; }
@@ -755,6 +761,13 @@ html.dragging, html.dragging * { user-select: none !important; -webkit-user-sele
 
   <div id="stage">
     <canvas id="gl" tabindex="0"></canvas>
+    <div id="unknown" class="overlay" hidden>
+      <div class="box">
+        <h2 id="unknownHead">This print’s G-code is not here</h2>
+        <p id="unknownWhy"></p>
+        <p class="hint">Nothing is shown rather than another print. Open the file that is printing, or it appears here once the plugin can read it.</p>
+      </div>
+    </div>
     <div id="hud" class="overlay" hidden>
       <div class="t" id="hTimer" title="Click to switch between the time passed and the time left"><span id="hTime">0:00</span> <small><span id="hOf">/</span> <span id="hTotal">0:00</span></small></div>
       <div class="layerBox"><span class="lk">Layer</span><span class="lv" id="hLayer">–</span></div>
@@ -3155,7 +3168,7 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
 
   /* ------------------------------------------------------------------ preferences */
   const DEFAULT_PREFS = { speed: 10, color: 'feature', travel: false, layerOnly: false, follow: false,
-                          motion: 'auto', lines: 'fat', timing: 'aligned', head: true, gantry: true, shade: 'tube', flags: {}, pauseOnLeave: true, pip: {}, fixed: false, printerCard: true, shadow: false, swapMouse: false, drag: {}, reverseWheel: false, aa: 'browser', soften: false, softenMode: 'off', dbgDir: '', learn: true, learnBackground: true, timeModel: {}, pastLook: 'ghost', timeShow: 'elapsed', view: {}, viewDefault: 'iso', camView: {} };
+                          motion: 'auto', lines: 'fat', timing: 'aligned', head: true, gantry: true, shade: 'tube', flags: {}, pauseOnLeave: true, pip: {}, fixed: false, printerCard: true, shadow: false, swapMouse: false, drag: {}, reverseWheel: false, aa: 'browser', soften: false, softenMode: 'off', dbgDir: '', learn: true, learnBackground: true, timeModel: {}, pastLook: 'ghost', timeShow: 'elapsed', view: {}, viewDefault: 'iso', camView: {}, viewBy: {} };
   let prefs = Object.assign({}, DEFAULT_PREFS);
   try { Object.assign(prefs, JSON.parse(localStorage.getItem(PREF_KEY) || '{}')); } catch (e) { /* storage may be off */ }
   let prefTimer = 0;
@@ -4121,9 +4134,17 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
     const c = String((job && job.config.filament_colour) || '').split(/[;,]/)[i];
     return c && /^#?[0-9a-f]{3,8}$/i.test(c.trim()) ? (c.trim()[0] === '#' ? c.trim() : '#' + c.trim()) : '#9aa3ab';
   }
+  /* The printer's own stage (stg_cur) while it prints, changes, unloads or loads filament. Following a print live, the replay can wait at
+     the end of a change (at the start of a print: loading the first filament) while the printer has gone on to something else, cleaning
+     the nozzle say: the card then goes, as the printer is no longer changing filament. */
+  const CHG_STAGES = [-1, 0, 255, 4, 22, 24];
+  function printerElsewhere() {
+    const st = live.on && live.link === 'online' && liveFresh() ? live.st : null;
+    return !!st && typeof st.stage === 'number' && !CHG_STAGES.includes(st.stage);
+  }
   function updateChangeCard(ph) {
     const el = $('chg');
-    const c = ph && job ? C.changeAt(job, simT) : null;
+    const c = ph && job && !printerElsewhere() && !live.blank ? C.changeAt(job, simT) : null;
     if (!c) { if (chgShown !== null) { el.hidden = true; chgShown = null; } return; }
     if (chgShown !== c) {                              // a new change: its colours and the bar of its phases
       chgShown = c; el.hidden = false;
@@ -4661,7 +4682,7 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
     const lit = { vIso: 'iso', vTop: 'top', vFront: 'front', vMine: 'custom', vCam: 'cam' };
     for (const id in lit) $(id).classList.toggle('on', viewCur === lit[id]);
   }
-  controls.moved = () => { if (viewCur) viewMark(null); };
+  controls.moved = () => { viewAfter = null; if (viewCur) viewMark(null); };      // (the view moved by hand is not taken away by a print still on its way)
   function frame(view) {
     if (!job) return;
     if (view === 'cam') return camViewEnter();
@@ -5125,7 +5146,7 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
   const COAST_CHAIN_S = 1800;       // away again before the printer has reported since the last return: the clock goes on from where it was put, for up to this many seconds in all
   const live = { on: false, link: 'off', st: null, at: 0, win: null, rate: 0, matches: true,
                  badgeAt: 0, settings: null, dlgOpen: false, wantGo: false, pickKey: '', noMatch: null, misfit: null, searching: null, pickAt: 0, pickStamp: '', repickWant: false, repickN: 0, retryAt: 0, retryN: 0,
-                 trk: C.liveTracker(), trkJob: null, lastState: '', printId: null, idleSeen: false, flushAt: 0, coast: null, coasted: false, coastRate: 0, coastedS: 0, clk: [], clkAt: 0, mult: [], errs: [], evSeen: 0, alarm: null, dismissed: '' };
+                 okBy: {}, trk: C.liveTracker(), trkJob: null, lastState: '', printId: null, idleSeen: false, flushAt: 0, coast: null, coasted: false, coastRate: 0, coastedS: 0, clk: [], clkAt: 0, mult: [], errs: [], evSeen: 0, alarm: null, dismissed: '' };
   const LIVE_STALE_MS = 9000;                    // the plugin sends something at least every 2 s
   const liveFresh = (now) => !!live.st && (now || performance.now()) - live.at < LIVE_STALE_MS;
 
@@ -5288,7 +5309,13 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
     if (dbg.on) text += ' · REC';
     if (st.state === 'running' && st.speed_pct > 0 && live.rate > 0) text += ' \u00b7 ' + (st.speed_name || 'speed') + ' \u00d7' + liveRateNow().toFixed(2);
     if (live.alarm) { text += ' \u00b7 ERROR' + (live.alarm.codes[0] ? ' ' + live.alarm.codes[0] : ''); cls = 'bad'; }
-    if (job && !live.matches) {
+    if (live.blank && (live.blank.looking || live.blank.loading || live.searching)) {
+      cls = live.alarm ? 'bad' : '';
+      text += live.blank.loading ? ' \u00b7 loading the printer\u2019s print\u2026' : ' \u00b7 looking for the printer\u2019s print' + (st.total > 0 ? ' (' + st.total + ' layers)' : '') + '\u2026';
+    } else if (live.blank) {
+      cls = live.alarm ? 'bad' : 'warn';
+      text += ' \u00b7 this print\u2019s G-code is not here' + (live.retryAt > 0 ? ': looking again shortly\u2026' : ': nothing is shown');
+    } else if (job && !live.matches) {
       cls = live.alarm ? 'bad' : 'warn';
       if (live.searching) {
         cls = live.alarm ? 'bad' : '';
@@ -5445,6 +5472,7 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
     if (on && !job) { toast('Load the G-code that is printing first (Latest slice).', true); return; }
     live.on = on; live.link = on ? 'connecting' : 'off'; live.st = null; live.win = null; live.coasted = false; live.coastRate = 0; live.coastedS = 0; live.at = performance.now();
     live.pickKey = ''; live.noMatch = null; live.misfit = null; live.searching = null; live.repickWant = false; live.repickN = 0; live.retryAt = 0; live.retryN = 0;
+    if (live.blank) liveBlank(null);
     if (dbg.on) dbgWrite({ k: 'live', t: dbgT(), on: on });
     liveTrackerReset(); live.trkJob = job; live.alarm = null; live.dismissed = '';
     if (!on) retimeJob();
@@ -5491,7 +5519,12 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
     if (retry) live.retryN++; else if (key !== live.pickKey) live.retryN = 0;
     live.retryAt = 0;
     live.pickKey = key; live.pickAt = performance.now();
-    send({ cmd: 'live_pick', job: st.job || '', file: st.file || '', state: st.state || '', total: st.total > 0 ? st.total : 0, have: loadedStamp || '',
+    /* nothing is shown for a print until the plugin has said which G-code it is: not the print that was on screen, nor the last one sent
+       (a print already found for this printer, and still on screen, stays: switching back to a printer) */
+    const ok = live.okBy[printerId()];
+    if (ok && ok.key === key && ok.stamp && ok.stamp === loadedStamp) { if (live.blank) liveBlank(null); }      // (back to a print found before)
+    else if (!(again || retry)) liveBlank({ looking: true });
+    send({ cmd: 'live_pick', job: st.job || '', file: st.file || '', state: st.state || '', total: st.total > 0 ? st.total : 0, have: loadedStamp || '', for: printerId(),
            pct: st.percent >= 0 ? st.percent : -1, remain: st.remaining_min >= 0 ? st.remaining_min : -1, speed: st.speed_pct > 0 ? st.speed_pct / 100 : 0,
            origin: st.origin || '', started: st.started > 0 ? st.started : st.rec_at > 0 ? st.rec_at / 1000 : 0 });     // (when the print started: was it the one OrcaSlicer sent?)
   }
@@ -5506,6 +5539,7 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
     const s = live.settings || {}, dev = String(msg.dev || '').trim().toUpperCase(), mine = String(s.serial || '').trim().toUpperCase();
     if (dev && mine && dev !== mine) {
       const other = (Array.isArray(s.printers) ? s.printers : []).find((p) => String(p.serial || '').trim().toUpperCase() === dev);
+      if (other) held.delete(other.id);                                       // (its print kept here is no longer what it was last sent)
       toast('Print sent to ' + (other ? other.name : 'another printer') + ': the tab follows ' + printerName() + (other ? '. Pick ' + other.name + ' next to Live to watch it.' : '.'));
       return;
     }
@@ -5513,13 +5547,35 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
     if (job && R.cid === msg.id) toast('Print sent: this is the slice on screen');
     else {
       toast('Print sent: showing ' + (msg.name || 'its slice') + (msg.when ? ' (sliced ' + msg.when + ')' : ''));
-      send({ cmd: 'load_capture', id: msg.id, quiet: true });
+      send({ cmd: 'load_capture', id: msg.id, quiet: true, for: printerId() });
     }
+  }
+  /* The printer's print is not here: no saved slice is it (the ones with its layer count are other prints: their time is not the printer's),
+     and its file could not be read. Nothing is shown rather than another print's model; the printer's card, the camera and the badge stay.
+     It ends with a print that is found, with a file opened by hand, and when Live is switched off. */
+  function liveBlank(msg) {
+    live.blank = msg || null;
+    $('unknown').hidden = !live.blank;
+    if (live.blank) {
+      const what = (live.st && live.st.job ? '“' + live.st.job + '”' : 'The printer’s print') + (live.st && live.st.total > 0 ? ' (' + live.st.total + ' layers)' : '');
+      $('unknownHead').textContent = msg.looking ? 'Looking for this print’s G-code…' : msg.loading ? 'Loading this print’s G-code…' : 'This print’s G-code is not here';
+      $('unknownWhy').textContent = msg.looking ? what + ': checking which saved slice it is, in its plate file and on the printer. A large file can take a few minutes to read from the printer.'
+        : msg.loading ? what + ': ' + (msg.name || 'its slice') + '.'
+        : what + ': ' + (msg.reason || 'no saved slice is this print') + '.';
+      $('hud').hidden = true; $('legend').hidden = true; $('chg').hidden = true;
+    } else if (job) { $('hud').hidden = false; $('legend').hidden = false; }
+    dirty = true; renderLiveBadge(); liveLearningSay();      // (learning stops while nothing is shown, and starts again with the print)
   }
   function onLivePick(msg) {
     if (!live.on) return;
     if (msg.searching) { live.searching = msg; renderLiveBadge(); return; }     // still looking: not "no saved slice" yet
     live.searching = null;
+    if (!msg.found) liveBlank(msg);
+    else {
+      live.okBy[printerId()] = { key: live.pickKey, stamp: msg.stamp };     // the plugin says this G-code is the print
+      if (msg.same || msg.stamp === loadedStamp) { if (live.blank) liveBlank(null); }
+      else liveBlank({ loading: true, name: msg.name });                     // (it is on its way: shown when it is here)
+    }
     live.noMatch = msg.found ? null : msg;
     live.retryAt = !msg.found && msg.retry > 0 && live.retryN < LIVE_PICK_RETRIES ? performance.now() + msg.retry * 1000 : 0;
     live.misfit = msg.found && msg.misfit ? msg : null;                  // the slice has the printer's layer count but not its time: the badge says so
@@ -5549,7 +5605,7 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
   function onLiveSettings(msg) {
     const was = live.settings ? printerId() : null;
     live.settings = msg;
-    renderPrinters();
+    renderPrinters(); heldPrune();
     if (was !== null && printerId() !== was) onPrinterChanged(was);
     else if (was === null) live.pfx = printerId();
     if (msg.need) { openLiveDialog(pip.on ? 'camera' : 'live'); return; }
@@ -5575,14 +5631,14 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
     if (live.st) L.push('printer status: state ' + live.st.state + ', layer ' + live.st.layer + ' / ' + live.st.total + ', ' + live.st.percent + '%, ' + live.st.remaining_min + ' min left (as the printer says), stage ' + live.st.stage + ', print_error ' + (live.st.error > 0 ? (live.st.error_text || live.st.error) : 'none') +
                         ', HMS ' + ((live.st.hms || []).map((h) => h.code + ' (level ' + h.level + ')').join(', ') || 'none') + (live.st.fault ? ', fault: ' + live.st.fault : ''));
     if (live.st) L.push('printer\u2019s job: \u201c' + (live.st.job || '') + '\u201d, file \u201c' + (live.st.file || '') + '\u201d' + (live.st.origin ? ', a ' + live.st.origin + ' print' : '') +
-                        (live.noMatch ? '; no slice found: ' + (live.noMatch.reason || '') + (live.retryAt > 0 ? ' (looking again, try ' + (live.retryN + 1) + ' of ' + LIVE_PICK_RETRIES + ')' : live.retryN ? ' (looked again ' + live.retryN + ' time(s))' : '') : ''));
+                        (live.noMatch ? '; no slice found: ' + (live.noMatch.reason || '') + (live.retryAt > 0 ? ' (looking again, try ' + (live.retryN + 1) + ' of ' + LIVE_PICK_RETRIES + ')' : live.retryN ? ' (looked again ' + live.retryN + ' time(s))' : '') + (live.blank ? '; nothing is shown (no other print in its place)' : '') : ''));
     if (live.settings && Array.isArray(live.settings.printers)) L.push('printer: ' + printerName() + ' (' + printerId() + '), ' + live.settings.printers.length + ' saved; learned timing and the Cam view are kept for each');
     L.push('in view: ' + (away ? 'NO (away since ' + clock(Date.now() - (performance.now() - awayAt)) + ')' : 'yes') + '; Live ' + (live.on ? 'on (' + live.link + ')' : 'off') + '; camera ' + (pip.on ? 'on' : 'off'));
     if (pip.on || cs.records) L.push('camera stream: ' + (cs.ctl ? 'reading' : 'not reading') + ', ' + cs.records + ' pictures, ' + (cs.bytes / 1e6).toFixed(1) + ' MB' + (cs.failed ? '; failed: ' + cs.failed + ' (pictures over messages, a few)' : ''));
     if (pip.on || vid.fed || vid.errors) L.push('camera: ' + ($('pipMsg').textContent ? 'says \u201c' + $('pipMsg').textContent + '\u201d; ' : '') + (vid.fed || vid.errors || vid.unsupported ?
         'video ' + (vid.codec || '?') + ', WebCodecs ' + (typeof VideoDecoder !== 'undefined' ? 'yes' : 'NO') + ' (secure context ' + window.isSecureContext + '), ' + vid.fed + ' fed, ' + vid.drawn + ' drawn, ' + vid.dropped + ' dropped, ' +
         vid.errors + ' errors' + (vid.last ? ' (last: ' + vid.last + ')' : '') + ', ' + $('pipVid').width + 'x' + $('pipVid').height : 'pictures'));
-    L.push('G-code from the plugin: ' + gx.server + ' over the local server, ' + gx.messages + ' over messages' + (gx.fell ? '; the local server could not be read ' + gx.fell + (gx.fell === 1 ? ' time' : ' times') + ', last: ' + gx.why : ''));
+    L.push('G-code from the plugin: ' + gx.server + ' over the local server, ' + gx.messages + ' over messages' + (gx.fell ? '; the local server could not be read ' + gx.fell + (gx.fell === 1 ? ' time' : ' times') + ', last: ' + gx.why : '') + (gx.other ? '; ' + gx.other + ' not shown: asked for a printer that was no longer followed' : ''));
     L.push('background learning: ' + (bgOn() ? 'on' : 'off') + (bgl.mode ? ', replays run ' + (bgl.mode === 'worker' ? 'in a worker' : 'on the page') : '') + '; asked ' + bgl.asked + ' times, last: ' + (bgl.busy ? 'replaying one now' : bgl.last || 'not asked yet') +
            (bgl.log.length ? bgl.log.map((x) => '\n  ' + x).join('') : ''));
     L.push('learned timing: ' + (prefs.learn === false ? 'off' : 'on') + (job ? '; this print is timed ' + (job.learned ? 'with the model ' + job.learned.key + ' (' + job.learned.prints + ' prints): ' + fmtLong(job.total) + ', the ' + (job.aligned ? 'slicer' : 'plan') + ' says ' + fmtLong(job.learned.baseTotal) : 'with the ' + (job.aligned ? 'slicer\u2019s' : 'planner\u2019s') + ' times: ' + fmtLong(job.total)) : ''));
@@ -5612,6 +5668,8 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
     }
     L.push(job ? 'print on screen: ' + ($('fileName').textContent || '?') + ', ' + job.layers.length + ' layers, bed ' + (job.bed.x1 - job.bed.x0) + ' x ' + (job.bed.y1 - job.bed.y0) +
                  ', slice id ' + (R.cid || 'none (not a saved slice)') + (loadedStamp ? ', stamp ' + loadedStamp : '') : 'print on screen: nothing');
+    if (held.size) L.push('prints kept for the other printers (shown again without reading them when picked): ' +
+                          [...held].map(([id, h]) => id + ' ' + (h.meta.name || '?') + (h.stamp ? ' (stamp ' + h.stamp + ')' : '')).join(', '));
     L.push('anti-aliasing: ' + aaMode() + '; soften ' + softenMode() + '; screen multisampling ' + AA.samples + ' (requested ' + AA.attrAA + ', up to ' + AA.maxSamples + '); ' +
            (AA.webgl2 ? 'WebGL 2' : 'WebGL 1') + '; target ' + AA.w + 'x' + AA.h + ' at ' + AA.scale + 'x; refine ' + AA.refined + '/' + AA_REFINE + '; accumulation ' + (AA.acc ? (AA.accHalf ? 'half float' : '8 bit') : 'none'));
     L.push('printed layers under "Layer only" (with the shadow): ' + ({ ghost: 'ghosted lines', colour: 'lines in colour', mesh: 'the model' }[pastLook()]) + (job && prefs.layerOnly && prefs.shadow ? (pastWanted() ? ', ' + R.pastShown + ' of ' + R.shell.count + ' shell segments shown' : ', not used here (' + (pastLook() === 'mesh' ? 'the model is chosen' : 'no shell lines in this print') + ')') : ''));
@@ -5676,17 +5734,77 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
     sel.hidden = !host || list.length < 1;
     sel.title = 'The printer Live and the camera follow' + (s.name ? ': ' + s.name : '');
   }
+  /* Each printer keeps its own print and its own view. Leaving a printer, its print (already read and planned) is kept here, with the moment
+     shown, and its view (prefs.viewBy, kept relative to the print as "My view" is). Picking it again puts that print back as it was, without
+     asking the plugin for it and reading it again; Live then only checks it is still what the printer prints (the plugin answers "the same"
+     and sends nothing). A few printers' prints at most are kept (they take memory); one sent something new meanwhile is forgotten. */
+  const held = new Map(), HELD_MAX = 2;
+  /* a G-code the plugin sends for a printer other than the one now followed (asked for before another was picked): not shown. What was kept
+     for that printer is let go, as it was sent something newer; it is asked for again when that printer is picked */
+  function forOther(pid) {
+    if (!pid || pid === printerId()) return false;
+    held.delete(pid); gx.other++;
+    return true;
+  }
+  let viewAfter = null, switchGen = 0;                   // the view of the printer just picked, for the first print shown on it; which switch is the latest
+  const r6 = (x) => Math.round(x * 1e6) / 1e6;
+  function viewNow() {                                   // the view on screen, relative to the print (null: nothing to keep)
+    if (!job) return null;
+    const f = frameOf(), t = controls.target.clone().sub(pipShiftW), v = camera.position.clone().sub(controls.target), dist = v.length();
+    if (!(dist > 1e-6)) return null;
+    return { v: viewCur || null, cam: !!camV.on, dir: v.divideScalar(dist).toArray().map(r6), k: r6(dist / f.d),
+             off: [r6((t.x - f.cx) / f.size), r6((t.y - f.cy) / f.size), r6((t.z - f.cz) / f.size)] };
+  }
+  function viewApply(v) {                                // put a view kept with viewNow (a named view as that view, else where it was)
+    if (!job || !v || typeof v !== 'object') return;
+    if (v.cam && camViewOk()) { camViewEnter(); if (v.v === 'cam') return; }
+    else if (v.v && v.v !== 'cam') { frame(v.v); return; }
+    else camViewLeave();
+    if (!(finite3(v.dir) && finite3(v.off) && v.k > 0.01 && v.k < 100 && Math.hypot(v.dir[0], v.dir[1], v.dir[2]) > 1e-6)) { if (!camV.on) frame(startView()); return; }
+    const f = frameOf(), target = new THREE.Vector3(f.cx + v.off[0] * f.size, f.cy + v.off[1] * f.size, f.cz + v.off[2] * f.size);
+    viewMark(null);
+    place(target, new THREE.Vector3(v.dir[0], v.dir[1], v.dir[2]).normalize().multiplyScalar(v.k * f.d));
+  }
+  function heldKeep(id) {                                // the print on screen is this printer's: keep it for when it is picked again
+    if (!job || !id) return;
+    const meta = Object.assign({}, currentMeta); delete meta.keepTime; delete meta.keepFrac; delete meta.keepView;
+    held.delete(id); held.set(id, { job, text: gcodeText, meta, stamp: loadedStamp, t: simT });
+    while (held.size > HELD_MAX) held.delete(held.keys().next().value);      // (the one left longest ago goes)
+  }
+  function heldPrune() {                                 // printers that were removed
+    const ids = new Set(((live.settings && live.settings.printers) || []).map((p) => p.id));
+    for (const id of [...held.keys()]) if (!ids.has(id)) held.delete(id);
+  }
   /* another printer: what was learned on the old one goes to the old one; Live and the camera follow the new one; the print is timed with what the
      new one has taught, and the Cam view is where its camera is */
-  function onPrinterChanged(old) {
-    const wasLive = live.on, wasCam = pip.on;
+  async function onPrinterChanged(old) {
+    const wasLive = live.on, wasCam = pip.on, id = printerId(), gen = ++switchGen;
     live.pfx = old; learnFlush('printer changed');
-    live.pfx = printerId();
+    live.pfx = id;
     if (wasLive) { live.on = false; $('liveBtn').classList.remove('on'); live.link = 'off'; }      // (the plugin has stopped the old printer's feeds)
     if (wasCam) send({ cmd: 'camera_stop' });
-    send({ cmd: 'load_current' }); live.pickKey = '';                  // what the new printer was last sent (Live then checks it against what it prints)
+    const left = viewNow();
+    if (left) { prefs.viewBy = Object.assign({}, prefs.viewBy && typeof prefs.viewBy === 'object' ? prefs.viewBy : {}, { [old]: left }); savePrefs(); }
+    const back = held.get(id), mine = prefs.viewBy && prefs.viewBy[id];
+    heldKeep(old); held.delete(id);
+    live.pickKey = '';
+    if (back) {                                          // its print is still here: back on screen as it was left, nothing read again
+      if (incoming) { if (incoming.ctl) incoming.ctl.abort(); incoming = null; }      // (a G-code still coming was for the printer left)
+      setPlaying(false, 'another printer was picked');
+      viewAfter = mine ? { id, v: mine } : null;
+      const ok = await showJob(back.job, back.text, Object.assign({}, back.meta, { keepTime: back.t, keepView: true }));
+      if (gen !== switchGen) return;                     // (another printer was picked meanwhile)
+      if (ok && job === back.job) loadedStamp = back.stamp;
+      /* it may have been sent another print since (from OrcaSlicer while the tab was away, say): the plugin sends that one, and nothing when
+         the print kept is still the last it was sent */
+      send({ cmd: 'load_current', have: back.stamp || '', for: id });
+    } else {
+      send({ cmd: 'load_current', for: id });          // what the new printer was last sent (Live then checks it against what it prints)
+      viewAfter = mine ? { id, v: mine } : null;         // its view, for its print when it comes; the print on screen meanwhile is shown in it too
+      if (mine) viewApply(mine);
+    }
     retimeJob(); renderLearn(); syncCamUI();
-    if (camV.on) { if (camViewOk()) camViewPlace(); else frame(startView()); }
+    if (camV.on && !mine) { if (camViewOk()) camViewPlace(); else frame(startView()); }      // (where the new printer's camera is)
     const s = live.settings;
     if (wasLive && s.host && s.serial && s.has_code) liveSet(true);
     if (wasCam && s.host && s.has_code) send({ cmd: 'camera_start' });
@@ -6004,6 +6122,11 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
       busy(null); toast('Could not read this G-code: ' + err.message, true); console.error(err); return false;
     }
     if (parsed.moves < 2) { busy(null); toast('No moves found in this file.', true); return false; }
+    if (forOther(meta.pid)) { busy(null); return false; }                 // another printer was picked while it was read
+    return showJob(parsed, text, meta);
+  }
+  /* put a read print on screen: one just read (loadText), or one kept from before (a printer picked again, see onPrinterChanged) */
+  async function showJob(parsed, text, meta) {
     // a new G-code replacing one on screen (a re-slice) keeps the view and the time, unless the
     // new print is somewhere else on the bed or shorter than the moment being shown
     const prev = job ? { t: simT, model: job.bed.model } : null;
@@ -6013,6 +6136,7 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
     resetShadow();
     R.cid = (meta && meta.cid) || '';              // the saved slice this G-code came from: its model is kept with it
     if (codeOpen) { codeScroll.scrollTop = 0; }
+    if (live.blank && (!meta.stamp || meta.stamp === live.pickStamp)) liveBlank(null);      // (the print found, or a file opened by hand: not another one)
     busy('Building paths…', 0.95); await nextFrame();
     for (const k in featVisible) delete featVisible[k];
     buildBed(job.bed);
@@ -6035,10 +6159,13 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
       const a = prev.model, b = job.bed.model;
       keepView = keepView || (a.minX <= b.maxX && b.minX <= a.maxX && a.minY <= b.maxY && b.minY <= a.maxY);
     } else simT = 0;
-    if (camV.on) { if (!camViewOk()) frame(startView()); else if (camViewUntouched()) camViewPlace(); }               // (the camera's view stays while prints change, unless the plate is not the A1's)
+    const pv = viewAfter && viewAfter.id === printerId() ? viewAfter.v : null; viewAfter = null;      // the first print shown after a printer was picked: that printer's view
+    if (pv) { /* (put once the scene is placed, below) */ }
+    else if (camV.on) { if (!camViewOk()) frame(startView()); else if (camViewUntouched()) camViewPlace(); }               // (the camera's view stays while prints change, unless the plate is not the A1's)
     else if (!keepView) frame(startView());
     renderFlags();
     updateScene(true); updateHud();
+    if (pv) viewApply(pv);
     if (dbg.on) dbgJob();
     if (live.on) liveRecompute();
     busy(null);
@@ -6103,7 +6230,7 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
      is another print; leaving the tab and coming back is not. The model counts a print once, however many times its stretches are folded in. */
   /* tell the plugin whether the tab learns from the print it follows live: its recording of those reports is then not learned from again */
   function liveLearningSay() {
-    const on = !!(live.on && job && job.baseDur && live.st && live.matches && prefs.learn !== false && !(live.misfit && live.misfit.stamp === loadedStamp));
+    const on = !!(live.on && job && job.baseDur && live.st && live.matches && !live.blank && prefs.learn !== false && !(live.misfit && live.misfit.stamp === loadedStamp));
     if (on !== live.learnSaid) { live.learnSaid = on; send({ cmd: 'live_learning', on: on }); }
   }
   /* ---- background learning: prints the plugin recorded while the tab was closed or followed another printer. One at a time, when the tab
@@ -6286,12 +6413,12 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
      every message is a script OrcaSlicer's web view keeps, so a large print sent as messages stayed in its memory. When the address
      cannot be read the plugin is asked to send it the old way, in chunks over messages. */
   let incoming = null;
-  const gx = { server: 0, messages: 0, fell: 0, why: '' };            // how the G-code came (problem report)
+  const gx = { server: 0, messages: 0, fell: 0, why: '', other: 0 };            // how the G-code came (problem report)
   const GCODE_STALL_MS = 20000;                                        // no data for this long: the read is given up, and it comes by messages
   async function gcodeRead(msg) {
     if (incoming && incoming.ctl) incoming.ctl.abort();
     const ctl = new AbortController();
-    const inc = incoming = { id: msg.id, name: msg.name, size: msg.size, when: msg.when, stamp: msg.stamp, cid: msg.cid || '', ctl: ctl };
+    const inc = incoming = { id: msg.id, name: msg.name, size: msg.size, when: msg.when, stamp: msg.stamp, cid: msg.cid || '', pid: msg.pid || '', ctl: ctl };
     busy('Receiving ' + (msg.name || 'G-code') + '…', 0.02);
     let timer = 0, stalled = false, text = null, why = '';
     const arm = () => { clearTimeout(timer); timer = setTimeout(() => { stalled = true; ctl.abort(); }, GCODE_STALL_MS); };
@@ -6323,7 +6450,7 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
     }
     incoming = null; gx.server++;
     $('plateSel').hidden = true; pendingPlates = null;
-    loadText(text, { name: inc.name, when: inc.when, cid: inc.cid }).then((ok) => { if (ok) loadedStamp = inc.stamp || null; });
+    loadText(text, { name: inc.name, when: inc.when, cid: inc.cid, pid: inc.pid, stamp: inc.stamp || '' }).then((ok) => { if (ok) loadedStamp = inc.stamp || null; });
   }
   function requestLatest(quiet) {
     if (!host) { toast('Latest slice is only available inside OrcaSlicer.', true); return; }
@@ -6366,9 +6493,10 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
         considerLatest(msg.latest);
         break;
       case 'gcode_begin':
+        if (forOther(msg.pid)) break;                                   // asked for the printer left: not shown on this one
         if (msg.url) { gcodeRead(msg); break; }                       // read from the local server
         if (incoming && incoming.ctl) incoming.ctl.abort();
-        incoming = { id: msg.id, name: msg.name, size: msg.size, when: msg.when, stamp: msg.stamp, cid: msg.cid || '', parts: new Array(msg.chunks), got: 0 };
+        incoming = { id: msg.id, name: msg.name, size: msg.size, when: msg.when, stamp: msg.stamp, cid: msg.cid || '', pid: msg.pid || '', parts: new Array(msg.chunks), got: 0 };
         busy('Receiving ' + (msg.name || 'G-code') + '…', 0.02);
         break;
       case 'gcode_chunk':
@@ -6382,7 +6510,7 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
         if (inc.got !== inc.parts.length) { busy(null); toast('The G-code transfer was incomplete; try again.', true); break; }
         gx.messages++;
         $('plateSel').hidden = true; pendingPlates = null;
-        loadText(inc.parts.join(''), { name: inc.name, when: inc.when, cid: inc.cid }).then((ok) => { if (ok) loadedStamp = inc.stamp || null; });
+        loadText(inc.parts.join(''), { name: inc.name, when: inc.when, cid: inc.cid, pid: inc.pid, stamp: inc.stamp || '' }).then((ok) => { if (ok) loadedStamp = inc.stamp || null; });
         break;
       }
       case 'save_wait': {                                     // the plugin is waiting for the user's answer to OrcaSlicer's permission prompt for the chosen folder: the page waits too
@@ -6997,7 +7125,7 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
   window.PlaybackApp = { _stops() { return stops.slice(); }, _leaveGrace(ms) { if (ms !== undefined) leaveGraceMs = ms; return leaveGraceMs; }, loadText, seek, setPlaying, live, liveSet, dbg, dbgSave, onLeave, onReturn, toast, openReport, reportText, get away() { return away; },
                          get looping() { return !!rafId; }, get pendingSent() { return pendingSent; }, get job() { return job; }, get time() { return simT; },
                          setPrefs(p) { Object.assign(prefs, p); syncOptionUI(); if ('aa' in p || 'soften' in p || 'softenMode' in p) aaChanged(); if (job) { if ("lines" in p) buildPaths(); else rebuildObjects(); computeColors(); if (R.main.userData.thin) R.main.geometry.attributes.color.needsUpdate = true; else R.main.geometry.setColors(R.col); updateScene(true); updateHud(); } },
-                         frame, onHostMessage,
+                         frame, onHostMessage, _held() { return [...held.keys()]; }, _viewNow() { return viewNow(); }, _loadedStamp(s) { if (s !== undefined) loadedStamp = s; return loadedStamp; },
                          // tests: camera state and the screen position of a bed point
                          _pick(x, y) { const r = canvas.getBoundingClientRect(); const rc = new THREE.Raycaster();
                                        camera.updateMatrixWorld(); rc.setFromCamera(new THREE.Vector2((x - r.left) / r.width * 2 - 1, -(y - r.top) / r.height * 2 + 1), camera);
@@ -19571,6 +19699,28 @@ def current_capture(metas=None, dev=None):
     return max(sent, key=_last_sent) if sent else None
 
 
+def current_needed(cur, have, dev=None, metas=None):
+    """Whether the print last sent to a printer (`cur`, from current_capture) has to be sent to the tab, which keeps `have` for that printer
+    (a stamp: "k" + the slice's id; "" when it keeps nothing). Not when it is that print, nor when the tab's print came after that send (the
+    printer's own copy of a print sent from Bambu Studio, say, or a slice opened while following it): what is shown stays until another
+    print is sent, as on the printer it was left on."""
+    if not cur or not cur.get("id"):
+        return False
+    have = str(have or "")
+    if not have:
+        return True
+    if have == "k" + _clean_cid(cur["id"]):
+        return False
+    kept = next((m for m in (metas if metas is not None else list_captures()) if "k" + _clean_cid(m.get("id")) == have), None)
+    return not (kept is not None and float(kept.get("mtime") or 0) > (_last_sent(cur, dev) or _last_sent(cur)))
+
+
+def _pid(value):
+    """A printer's id as the tab names it ('p1', 'p2' ...), or ''."""
+    value = str(value or "")
+    return value if re.fullmatch(r"p\d{1,3}", value) else ""
+
+
 _LIVE_JOB = {"time": 0.0, "job": "", "file": "", "total": 0, "fit": "", "origin": ""}      # the printer's job the last time the tab looked for its slice
 _SENT_EVENTS = []                  # (time, source, the job's name, the slice it was tied to, why): what each print or send job was tied to
 
@@ -19626,6 +19776,51 @@ def tag_sent(event_name, source="", imported=0, prefer=None, dev=""):
 
 RETIE_WINDOW = 1800.0                      # s after a send in which the printer's job can show which slice that was
 _RETIE_STATES = ("running", "prepare", "paused")
+
+
+BLANK_RETRY_S = 60.0                      # nothing is shown for the printer's print: the tab looks again this much later (a few times)
+SLICED_BEFORE_SEND_S = 1800.0             # a plate sliced this long before a send may be the plate that send printed
+
+
+def sent_plate(metas, total, started, dev=None):
+    """The printer's print started just after OrcaSlicer sent it something (`started`: the printer's start time; the send at most
+    REC_SENT_BEFORE_S before it): that send is the print. OrcaSlicer ties a send to the newest slice, whichever plate that was (a plate
+    file's G-code is no slice); when that slice does not have the printer's layer count, the plate sent is the newest slice made shortly
+    before the send that has it. Unlike retie_sent this needs no memory of the send: the slices' records say it, after a restart too.
+    -> (the slice that is the print, or None; the slice the send was tied to; the send's mark)"""
+    if total <= 0 or started <= 0:
+        return None, None, None
+    here = lambda x: not dev or not _dev(x.get("dev")) or _dev(x.get("dev")) == _dev(dev)
+    near = [(float(x.get("t") or 0), m, x) for m in metas for x in m.get("sent") or []
+            if here(x) and started - REC_SENT_BEFORE_S <= float(x.get("t") or 0) <= started + 120.0]
+    if not near:
+        return None, None, None
+    t, tied, mark = max(near, key=lambda r: r[0])
+    counts = lambda m: {m.get("layers"), m.get("layers_declared")} - {None}
+    if total in counts(tied):
+        return tied, tied, mark
+    when = lambda m: float(m.get("time") or m.get("mtime") or 0)
+    fits = [m for m in metas if total in counts(m) and t - SLICED_BEFORE_SEND_S <= when(m) <= t + 5.0 and not (dev and elsewhere(m, dev))
+            and not _from_printer(m)]
+    return (max(fits, key=when) if fits else None), tied, mark
+
+
+def tie_send_to(plate, tied, mark, total):
+    """The send `mark` (on `tied`, which has another layer count) printed `plate`: move it there, so that what the printer was last
+    sent (current_capture) is that plate too. -> `plate`'s facts as they are now."""
+    if plate is None or tied is None or mark is None or str(plate["id"]) == str(tied["id"]) or tied.get("id") == "legacy":
+        return plate
+    gone = _bare(tied)
+    gone["sent"] = [x for x in (tied.get("sent") or []) if x != mark]
+    _write_meta(gone)
+    meta = _bare(plate)
+    moved = dict(mark, source="printer's job", timed=True,
+                 why=f"the printer's print has {total} layers and this plate's time, as this plate has; the send was first tied to slice {tied['id']}")
+    meta["sent"] = list(meta.get("sent") or [])[-4:] + [moved]
+    _write_meta(meta)
+    _SENT_EVENTS.append((time.time(), "printer", str(mark.get("job") or "")[:90], str(plate["id"]), moved["why"]))
+    del _SENT_EVENTS[:-8]
+    return next((m for m in list_captures() if str(m["id"]) == str(plate["id"])), plate)
 
 
 def retie_sent(best, total, state="", job="", out=(), exact=False):
@@ -19705,14 +19900,90 @@ def prune_captures():
 
 
 def drop_capture(m):
-    """A saved slice removed: its G-code, its facts, its model and its sends' project copies."""
+    """A saved slice removed: its G-code, its facts, its model and its sends' project copies. (A slice's facts as store_capture returns
+    them have no path yet: its G-code is found by its file name. Before build 82 such a slice's G-code was left behind.)"""
     copies = [model_path(_clean_cid(mk.get("model"))) for mk in (m.get("sent") or []) if _clean_cid(mk.get("model"))]
-    for path in (m.get("path"), os.path.join(CAPTURE_DIR, str(m["id"]) + ".json"), model_path(_clean_cid(m["id"]) or "-"), *copies):
+    gcode = m.get("path") or (os.path.join(CAPTURE_DIR, os.path.basename(str(m["file"]))) if m.get("file") else "")
+    for path in (gcode, os.path.join(CAPTURE_DIR, str(m["id"]) + ".json"), model_path(_clean_cid(m["id"]) or "-"), *copies):
         try:
             if path:
                 os.remove(path)
         except OSError:
             pass
+    fix_latest()
+
+
+def _from_printer(m):
+    return str((m or {}).get("from_file") or "").startswith("printer:")
+
+
+def fix_latest():
+    """latest.json says which slice is the newest (the Latest slice button loads it). It must be one OrcaSlicer made and that is still
+    saved: not the printer's own copy of a print, read to find what it prints (before build 82 one of those took its place, and stayed
+    there after it was dropped as not the print). Otherwise it is pointed at the newest slice OrcaSlicer made, or removed."""
+    try:
+        with open(CAPTURE_META, "r", encoding="utf-8") as handle:
+            cur = json.load(handle)
+    except Exception:
+        return
+    if not isinstance(cur, dict) or "id" not in cur:
+        return                                            # (a capture from before there was a history)
+    if os.path.isfile(os.path.join(CAPTURE_DIR, str(cur["id"]) + ".json")) and not _from_printer(cur):
+        return
+    best = next((m for m in list_captures() if m.get("id") != "legacy" and not _from_printer(m)), None)
+    try:
+        if best is not None:
+            write_json(CAPTURE_META, _bare(best))
+        else:
+            os.remove(CAPTURE_META)
+    except OSError:
+        pass
+
+
+ORPHAN_GCODE_S = 600.0             # a saved G-code with no facts beside it is removed after this long (one being saved has none for a moment)
+
+
+def untie_guesses():
+    """Build 83 moved a send to the plate sliced just before it by its layer count alone, without the printer's time (Matt's A1: a plate of
+    8 h for a print of 23.6 h). Put those moves back on the slice the send was first tied to; moves made since say they were timed."""
+    for m in list_captures():
+        marks = list(m.get("sent") or [])
+        bad = [x for x in marks if x.get("source") == "printer's job" and not x.get("timed") and str(x.get("why") or "").startswith("the printer's print has")]
+        for x in bad:
+            found = re.search(r"first tied to slice (\d+)", str(x.get("why") or ""))
+            back = next((t for t in list_captures() if found and str(t["id"]) == found.group(1)), None)
+            if back is not None:
+                meta = _bare(back)
+                meta["sent"] = list(meta.get("sent") or []) + [dict({k: v for k, v in x.items() if k != "why"}, source="print_job")]
+                meta["sent"].sort(key=lambda r: float(r.get("t") or 0))
+                _write_meta(meta)
+            marks.remove(x)
+            here = _bare(next(t for t in list_captures() if str(t["id"]) == str(m["id"])))
+            here["sent"] = marks
+            _write_meta(here)
+
+
+def tidy_captures():
+    """Remove saved G-code that no slice's facts point to (left by dropping a slice before build 82), and mend latest.json."""
+    try:
+        names = os.listdir(CAPTURE_DIR)
+    except OSError:
+        return
+    now = time.time()
+    for fname in names:
+        if not fname.endswith(".gcode") or fname == os.path.basename(CAPTURE_FILE) or os.path.exists(os.path.join(CAPTURE_DIR, fname[:-6] + ".json")):
+            continue
+        path = os.path.join(CAPTURE_DIR, fname)
+        try:
+            if now - os.path.getmtime(path) > ORPHAN_GCODE_S:
+                os.remove(path)
+        except OSError:
+            pass
+    try:
+        untie_guesses()
+    except Exception:
+        pass
+    fix_latest()
 
 
 SNAP_FRESH = 300.0                 # s after a send in which the open project is still the one that was sent
@@ -19879,7 +20150,7 @@ def find_temp_gcode():
     return best
 
 
-IMPORT_MAX_BYTES = 128 * 1024 * 1024       # a plate's G-code bigger than this is not saved from the temp folder
+IMPORT_MAX_BYTES = 1024 * 1024 * 1024      # a plate's G-code bigger than this is not saved (from the temp folder or the printer): a day-long print's is hundreds of MB
 IMPORT_MAX_FILES = 6
 _IMPORT_LOG = []                            # (time, text): what was found in the temp folder and what became of it
 _IMPORT_LOCK = threading.Lock()             # two imports at once would save a plate twice
@@ -20161,7 +20432,7 @@ _3MF_END_RE = re.compile(r"(\.gcode)?\.3mf$", re.I)
 FILE_LOOKS = 6                     # plate files opened to see whether they hold the print
 FTPS_PORT = 990
 FTPS_USER = "bblp"
-FETCH_MAX_BYTES = 160 * 1024 * 1024
+FETCH_MAX_BYTES = 1024 * 1024 * 1024          # a printer file bigger than this is not read (up to build 83: 160 MB, too small for a day-long print)
 FETCH_RETRY = 300.0                # s before a fetch from the printer that did not work is tried again
 FETCH_SOON = 20.0                  # s before the printer is asked again for a job's file it did not have (yet): an X1-class printer writes the
                                    # file of a print sent from Bambu Studio or Bambu's cloud some seconds after the print has started
@@ -20802,7 +21073,9 @@ STAGES = {1: "Auto bed leveling", 2: "Heating the bed", 3: "Sweeping the XY mech
           10: "Inspecting the first layer", 11: "Identifying the build plate", 12: "Calibrating micro lidar",
           13: "Homing the toolhead", 14: "Cleaning the nozzle tip", 15: "Checking the nozzle temperature",
           16: "Paused by the user", 17: "The front cover fell", 18: "Calibrating the lidar", 19: "Calibrating extrusion flow",
-          20: "Paused: nozzle temperature fault", 21: "Paused: bed temperature fault"}
+          20: "Paused: nozzle temperature fault", 21: "Paused: bed temperature fault", 22: "Unloading filament", 24: "Loading filament",
+          39: "Nozzle offset calibration", 49: "Heating the chamber", 51: "Printing calibration lines", 54: "Waiting for the heatbed temperature", 73: "Build plate alignment detection",
+          74: "Heated bed foreign object detection"}     # (39, 49, 51, 54, 73, 74: the X2D's names for them, as Matt read them on its screen)
 
 
 # Bambu's speed modes (spd_lvl) and the speed each one runs at, as a percentage of the Standard speed the slicer's times are for;
@@ -23944,6 +24217,7 @@ def _note_time(cmd, ms):
 class PlaybackPage(orca.pages.PagesPluginCapabilityBase):
     def __init__(self):
         super().__init__()
+        threading.Thread(target=tidy_captures, daemon=True, name="playback-tidy").start()
         self.lock = threading.Lock()
         self.transfer_id = 0
         self.transfer_url, self.transfer_last = "", None             # the G-code the tab is reading from the local server, and how to send it again
@@ -24367,12 +24641,13 @@ class PlaybackPage(orca.pages.PagesPluginCapabilityBase):
                 if not self.loading:
                     self.loading = True
                     threading.Thread(target=self.send_latest, args=(bool(msg.get("quiet")), bool(msg.get("auto"))), daemon=True).start()
-            elif cmd == "load_current":                    # the printer the tab follows changed: its print (the last sent to it)
-                cur = current_capture(dev=self.active_serial())
-                if cur and cur.get("id"):
-                    threading.Thread(target=self.send_capture, args=(_clean_cid(cur["id"]), True), daemon=True).start()
+            elif cmd == "load_current":                    # the printer the tab follows changed: its print (the last sent to it), unless the tab has it
+                dev = self.active_serial()
+                cur = current_capture(dev=dev)
+                if current_needed(cur, str(msg.get("have") or "")[:60], dev):
+                    threading.Thread(target=self.send_capture, args=(_clean_cid(cur["id"]), True, _pid(msg.get("for"))), daemon=True).start()
             elif cmd == "load_capture":
-                threading.Thread(target=self.send_capture, args=(_clean_cid(msg.get("id")), bool(msg.get("quiet", True))), daemon=True).start()
+                threading.Thread(target=self.send_capture, args=(_clean_cid(msg.get("id")), bool(msg.get("quiet", True)), _pid(msg.get("for"))), daemon=True).start()
             elif cmd == "gcode_fallback":                  # the tab could not read the G-code from the local server
                 threading.Thread(target=self.gcode_fallback, args=(msg,), daemon=True, name="playback-gcode").start()
             elif cmd == "load_encoders":
@@ -24739,10 +25014,11 @@ class PlaybackPage(orca.pages.PagesPluginCapabilityBase):
             return meta["path"], meta["mtime"], meta.get("name") or "Latest slice", "capture", f"c{meta['mtime']:.3f}"
         return None
 
-    def transfer(self, path, mtime, name, how, stamp, quiet, by_messages=False):
+    def transfer(self, path, mtime, name, how, stamp, quiet, by_messages=False, pid=""):
         """Send one G-code file to the page; a newer transfer supersedes this one. The tab reads it from the local server (CameraHub):
         every message is a script OrcaSlicer's web view compiles and keeps, and a print of 50-100 MB sent that way stayed in its memory.
-        Only when there is no server, or the tab could not read from it (it says so: gcode_fallback), does it go in chunks over messages."""
+        Only when there is no server, or the tab could not read from it (it says so: gcode_fallback), does it go in chunks over messages.
+        `pid`: the printer the tab asked for it for (it is not shown if the tab has gone on to another printer meanwhile)."""
         stable(path)
         with open(path, "rb") as handle:
             data = handle.read()
@@ -24750,7 +25026,7 @@ class PlaybackPage(orca.pages.PagesPluginCapabilityBase):
             self.transfer_id += 1
             tid = self.transfer_id
             old, self.transfer_url = self.transfer_url, ""
-            self.transfer_last = (tid, path, mtime, name, how, stamp, quiet)
+            self.transfer_last = (tid, path, mtime, name, how, stamp, quiet, pid)
         hub = _CAMERA_HUB["hub"] if by_messages else camera_hub()
         if old and hub is not None:
             hub.unshare(old)                                      # the one before was never read (or was read already): let it go
@@ -24758,7 +25034,7 @@ class PlaybackPage(orca.pages.PagesPluginCapabilityBase):
         if how == "capture" and os.path.dirname(os.path.abspath(path)) == os.path.abspath(CAPTURE_DIR):
             base = os.path.splitext(os.path.basename(path))[0]
             cid = "" if base == "latest" else _clean_cid(base)          # which saved slice this is (its model is kept under it)
-        head = {"cmd": "gcode_begin", "id": tid, "name": name, "when": when_text(mtime), "source": how, "stamp": stamp, "cid": cid}
+        head = {"cmd": "gcode_begin", "id": tid, "name": name, "when": when_text(mtime), "source": how, "stamp": stamp, "cid": cid, "pid": pid}
         url = ""
         if not by_messages:
             try:
@@ -24802,20 +25078,20 @@ class PlaybackPage(orca.pages.PagesPluginCapabilityBase):
         hub = _CAMERA_HUB["hub"]
         if url and hub is not None:
             hub.unshare(url)
-        _, path, mtime, name, how, stamp, quiet = last
+        _, path, mtime, name, how, stamp, quiet, pid = last
         try:
-            self.transfer(path, mtime, name, how, stamp, quiet, by_messages=True)
+            self.transfer(path, mtime, name, how, stamp, quiet, by_messages=True, pid=pid)
         except Exception as exc:
             self.post({"cmd": "error", "quiet": quiet, "message": f"Could not load the slice: {str(exc)[:240]}"})
 
-    def send_capture(self, cid, quiet):
+    def send_capture(self, cid, quiet, pid=""):
         """One saved slice, by its id (a print was just sent: the tab asks for that slice)."""
         try:
             meta = next((m for m in list_captures() if _clean_cid(m.get("id")) == cid), None) if cid else None
             if meta is None:
                 self.post({"cmd": "error", "quiet": True, "message": "The slice that was sent is no longer saved."})
                 return
-            self.transfer(meta["path"], meta["mtime"], meta.get("name") or "Sent print", "capture", "k" + cid, quiet)
+            self.transfer(meta["path"], meta["mtime"], meta.get("name") or "Sent print", "capture", "k" + cid, quiet, pid=pid)
         except Exception as exc:
             self.post({"cmd": "error", "quiet": quiet, "message": f"Could not load the slice that was sent: {str(exc)[:200]}"})
 
@@ -24835,7 +25111,7 @@ class PlaybackPage(orca.pages.PagesPluginCapabilityBase):
                                                         str(msg.get("file") or "")[:200], str(msg.get("state") or "")[:20],
                                                         number("pct"), number("remain"), max(0.0, number("speed")), str(msg.get("origin") or "")[:20],
                                                         max(0.0, number("started"))),
-                         daemon=True, name="playback-pick").start()
+                         kwargs={"pid": _pid(msg.get("for"))}, daemon=True, name="playback-pick").start()
 
     def find_plate_print(self, job, file, total, pct=-1, remain=-1, note=None, speed=0.0, unfit=False, other=None, dev=None):
         """The printer's job has a layer count no saved slice has, or (`unfit`) only slices whose timeline the printer's percent and minutes
@@ -24886,7 +25162,7 @@ class PlaybackPage(orca.pages.PagesPluginCapabilityBase):
         except Exception:
             return ""
 
-    def pick_worker(self, job, total, have, file="", state="", pct=-1.0, remain=-1.0, speed=0.0, origin="", started=0.0):
+    def pick_worker(self, job, total, have, file="", state="", pct=-1.0, remain=-1.0, speed=0.0, origin="", started=0.0, pid=""):
         dev = self.active_serial()
         try:
             _LIVE_JOB.update(time=time.time(), job=job, file=file, total=total, fit="", origin=origin)
@@ -24900,15 +25176,25 @@ class PlaybackPage(orca.pages.PagesPluginCapabilityBase):
             except Exception as exc:
                 import_note(f"a look at the plate files of sends failed ({type(exc).__name__}: {str(exc)[:100]})")
             own = None if ident is not None else printer_copy(metas, job, file, total, pct, remain, speed)    # read from the printer's own file before
-            best, why = pick_capture(metas, job, total, pct, remain, note, prefer=ident or own, dev=dev)
+            # the print started just after OrcaSlicer sent this printer something: that send is the print, its plate the one with the layer count
+            plate, tied, mark = (None, None, None) if ident is not None or own is not None else sent_plate(metas, total, started, dev)
+            if plate is not None and capture_misfit(plate, pct, remain, speed):
+                plate = None                              # its time is not the printer's: another plate with as many layers, not the print
+            if plate is not None and tied is not None and str(plate["id"]) != str(tied["id"]):
+                plate = tie_send_to(plate, tied, mark, total)
+                metas = list_captures()
+            best, why = pick_capture(metas, job, total, pct, remain, note, prefer=ident or own or plate, dev=dev)
             if best is not None and total > 0 and own is None and ident is None and foreign_print(best, job, file, dev, started):
                 # the only slice with the printer's layer count is named otherwise and was never sent to this printer: the print was most likely
                 # sent from Bambu Studio, Bambu Handy or Bambu's cloud (OrcaSlicer never saw it). The printer's own file says; failing that, it stays.
                 best, why = self.find_plate_print(job, file, total, pct, remain, note, speed, other=best, dev=dev)
             elif best is not None and total > 0 and own is None and capture_misfit(best, pct, remain, speed):
                 # the layer count fits but the printer's own time does not (another plate of the project, sliced earlier, has it too): the
-                # print's G-code was never saved, a plate file's perhaps. Look for it; if there is none, the slice stays but is said to not fit.
-                best, why = self.find_plate_print(job, file, total, pct, remain, note, speed, unfit=True)
+                # print's G-code was never saved, a plate file's perhaps. Look for it; if there is none, the slice stays but is said to not fit
+                # (the plate a send just before the print printed, when there was one: not another plate with as many layers)
+                found, why = self.find_plate_print(job, file, total, pct, remain, note, speed, unfit=True)
+                best = plate if plate is not None and (found is None or not found.get("from_file")) else found
+                why = "" if best is not None else why
             elif best is None and total > 0:                       # nothing saved has the printer's layer count: a plate file's G-code, perhaps
                 best, why = self.find_plate_print(job, file, total, pct, remain, note)
             elif total <= 0 and (job or file) and self.find_named_plate(job, file):      # not known yet: a plate file named like the job
@@ -24926,6 +25212,14 @@ class PlaybackPage(orca.pages.PagesPluginCapabilityBase):
                 best = mark_sent_from_file(best, job)                    # (the plugin was restarted since the send: no memory of it, the file says it)
                 retied = True
             _LIVE_JOB["fit"] = fit_text(best, note, pct, remain)
+            if misfit:
+                # no G-code that is this print: the slices with its layer count are other prints (their time is not the printer's), and neither
+                # OrcaSlicer's plate file of a send nor the printer's own copy could be read. The tab shows nothing rather than another print.
+                self.post({"cmd": "live_pick_result", "found": False, "blank": True, "job": job, "total": total,
+                           "retry": round(note.get("retry") or BLANK_RETRY_S, 1),          # (the printer's file may be readable later: busy now, say)
+                           "reason": f"no saved slice is this print: the {int(note.get('same') or 1)} with {total} layers do not fit the printer's time "
+                                     f"({pct:g}% done, {remain:g} min left), and its file could not be read from OrcaSlicer or the printer"})
+                return
             known = pct >= 0 and remain >= 0
             self.post({"cmd": "live_pick_result", "found": True, "same": stamp == have, "stamp": stamp, "name": best.get("name", ""),
                        "layers": best.get("layers"), "sent": bool(best.get("sent")) or retied, "when": when_text(best["mtime"]),
@@ -24934,7 +25228,7 @@ class PlaybackPage(orca.pages.PagesPluginCapabilityBase):
                        or (not known and bool(capture_timeline(best)))        # look again when the printer's numbers are in / have changed
                        or (not exact and time.time() - _SEND_STATE["refused"] < 120.0)})        # or when OrcaSlicer's prompt for the plate file is answered
             if stamp != have:
-                self.transfer(best["path"], best["mtime"], best.get("name") or "Print on the printer", "capture", stamp, True)
+                self.transfer(best["path"], best["mtime"], best.get("name") or "Print on the printer", "capture", stamp, True, pid=pid)
         except Exception as exc:
             self.post({"cmd": "live_pick_result", "found": False, "reason": f"could not look: {str(exc)[:160]}", "job": job, "total": total})
 
@@ -25004,8 +25298,8 @@ def store_capture(src, name, host, when=None, extra=None):
         meta.setdefault(key, value)
     write_json(os.path.join(CAPTURE_DIR, cid + ".json"), meta)
     newest = read_capture_meta()
-    if when is None or newest is None or float(newest.get("time") or newest.get("mtime") or 0) <= when:
-        write_json(CAPTURE_META, meta)                  # latest.json: the newest capture
+    if not _from_printer(meta) and (when is None or newest is None or float(newest.get("time") or newest.get("mtime") or 0) <= when):
+        write_json(CAPTURE_META, meta)                  # latest.json: the newest capture (OrcaSlicer's: never a printer's copy)
     if os.path.isfile(CAPTURE_FILE):                    # the single file an older version kept
         try:
             os.remove(CAPTURE_FILE)

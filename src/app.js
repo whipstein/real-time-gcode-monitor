@@ -11,7 +11,7 @@
 
   /* ------------------------------------------------------------------ preferences */
   const DEFAULT_PREFS = { speed: 10, color: 'feature', travel: false, layerOnly: false, follow: false,
-                          motion: 'auto', lines: 'fat', timing: 'aligned', head: true, gantry: true, shade: 'tube', flags: {}, pauseOnLeave: true, pip: {}, fixed: false, printerCard: true, shadow: false, swapMouse: false, drag: {}, reverseWheel: false, aa: 'browser', soften: false, softenMode: 'off', dbgDir: '', learn: true, learnBackground: true, timeModel: {}, pastLook: 'ghost', timeShow: 'elapsed', view: {}, viewDefault: 'iso', camView: {} };
+                          motion: 'auto', lines: 'fat', timing: 'aligned', head: true, gantry: true, shade: 'tube', flags: {}, pauseOnLeave: true, pip: {}, fixed: false, printerCard: true, shadow: false, swapMouse: false, drag: {}, reverseWheel: false, aa: 'browser', soften: false, softenMode: 'off', dbgDir: '', learn: true, learnBackground: true, timeModel: {}, pastLook: 'ghost', timeShow: 'elapsed', view: {}, viewDefault: 'iso', camView: {}, viewBy: {} };
   let prefs = Object.assign({}, DEFAULT_PREFS);
   try { Object.assign(prefs, JSON.parse(localStorage.getItem(PREF_KEY) || '{}')); } catch (e) { /* storage may be off */ }
   let prefTimer = 0;
@@ -977,9 +977,17 @@
     const c = String((job && job.config.filament_colour) || '').split(/[;,]/)[i];
     return c && /^#?[0-9a-f]{3,8}$/i.test(c.trim()) ? (c.trim()[0] === '#' ? c.trim() : '#' + c.trim()) : '#9aa3ab';
   }
+  /* The printer's own stage (stg_cur) while it prints, changes, unloads or loads filament. Following a print live, the replay can wait at
+     the end of a change (at the start of a print: loading the first filament) while the printer has gone on to something else, cleaning
+     the nozzle say: the card then goes, as the printer is no longer changing filament. */
+  const CHG_STAGES = [-1, 0, 255, 4, 22, 24];
+  function printerElsewhere() {
+    const st = live.on && live.link === 'online' && liveFresh() ? live.st : null;
+    return !!st && typeof st.stage === 'number' && !CHG_STAGES.includes(st.stage);
+  }
   function updateChangeCard(ph) {
     const el = $('chg');
-    const c = ph && job ? C.changeAt(job, simT) : null;
+    const c = ph && job && !printerElsewhere() && !live.blank ? C.changeAt(job, simT) : null;
     if (!c) { if (chgShown !== null) { el.hidden = true; chgShown = null; } return; }
     if (chgShown !== c) {                              // a new change: its colours and the bar of its phases
       chgShown = c; el.hidden = false;
@@ -1517,7 +1525,7 @@
     const lit = { vIso: 'iso', vTop: 'top', vFront: 'front', vMine: 'custom', vCam: 'cam' };
     for (const id in lit) $(id).classList.toggle('on', viewCur === lit[id]);
   }
-  controls.moved = () => { if (viewCur) viewMark(null); };
+  controls.moved = () => { viewAfter = null; if (viewCur) viewMark(null); };      // (the view moved by hand is not taken away by a print still on its way)
   function frame(view) {
     if (!job) return;
     if (view === 'cam') return camViewEnter();
@@ -1981,7 +1989,7 @@
   const COAST_CHAIN_S = 1800;       // away again before the printer has reported since the last return: the clock goes on from where it was put, for up to this many seconds in all
   const live = { on: false, link: 'off', st: null, at: 0, win: null, rate: 0, matches: true,
                  badgeAt: 0, settings: null, dlgOpen: false, wantGo: false, pickKey: '', noMatch: null, misfit: null, searching: null, pickAt: 0, pickStamp: '', repickWant: false, repickN: 0, retryAt: 0, retryN: 0,
-                 trk: C.liveTracker(), trkJob: null, lastState: '', printId: null, idleSeen: false, flushAt: 0, coast: null, coasted: false, coastRate: 0, coastedS: 0, clk: [], clkAt: 0, mult: [], errs: [], evSeen: 0, alarm: null, dismissed: '' };
+                 okBy: {}, trk: C.liveTracker(), trkJob: null, lastState: '', printId: null, idleSeen: false, flushAt: 0, coast: null, coasted: false, coastRate: 0, coastedS: 0, clk: [], clkAt: 0, mult: [], errs: [], evSeen: 0, alarm: null, dismissed: '' };
   const LIVE_STALE_MS = 9000;                    // the plugin sends something at least every 2 s
   const liveFresh = (now) => !!live.st && (now || performance.now()) - live.at < LIVE_STALE_MS;
 
@@ -2144,7 +2152,13 @@
     if (dbg.on) text += ' · REC';
     if (st.state === 'running' && st.speed_pct > 0 && live.rate > 0) text += ' \u00b7 ' + (st.speed_name || 'speed') + ' \u00d7' + liveRateNow().toFixed(2);
     if (live.alarm) { text += ' \u00b7 ERROR' + (live.alarm.codes[0] ? ' ' + live.alarm.codes[0] : ''); cls = 'bad'; }
-    if (job && !live.matches) {
+    if (live.blank && (live.blank.looking || live.blank.loading || live.searching)) {
+      cls = live.alarm ? 'bad' : '';
+      text += live.blank.loading ? ' \u00b7 loading the printer\u2019s print\u2026' : ' \u00b7 looking for the printer\u2019s print' + (st.total > 0 ? ' (' + st.total + ' layers)' : '') + '\u2026';
+    } else if (live.blank) {
+      cls = live.alarm ? 'bad' : 'warn';
+      text += ' \u00b7 this print\u2019s G-code is not here' + (live.retryAt > 0 ? ': looking again shortly\u2026' : ': nothing is shown');
+    } else if (job && !live.matches) {
       cls = live.alarm ? 'bad' : 'warn';
       if (live.searching) {
         cls = live.alarm ? 'bad' : '';
@@ -2301,6 +2315,7 @@
     if (on && !job) { toast('Load the G-code that is printing first (Latest slice).', true); return; }
     live.on = on; live.link = on ? 'connecting' : 'off'; live.st = null; live.win = null; live.coasted = false; live.coastRate = 0; live.coastedS = 0; live.at = performance.now();
     live.pickKey = ''; live.noMatch = null; live.misfit = null; live.searching = null; live.repickWant = false; live.repickN = 0; live.retryAt = 0; live.retryN = 0;
+    if (live.blank) liveBlank(null);
     if (dbg.on) dbgWrite({ k: 'live', t: dbgT(), on: on });
     liveTrackerReset(); live.trkJob = job; live.alarm = null; live.dismissed = '';
     if (!on) retimeJob();
@@ -2347,7 +2362,12 @@
     if (retry) live.retryN++; else if (key !== live.pickKey) live.retryN = 0;
     live.retryAt = 0;
     live.pickKey = key; live.pickAt = performance.now();
-    send({ cmd: 'live_pick', job: st.job || '', file: st.file || '', state: st.state || '', total: st.total > 0 ? st.total : 0, have: loadedStamp || '',
+    /* nothing is shown for a print until the plugin has said which G-code it is: not the print that was on screen, nor the last one sent
+       (a print already found for this printer, and still on screen, stays: switching back to a printer) */
+    const ok = live.okBy[printerId()];
+    if (ok && ok.key === key && ok.stamp && ok.stamp === loadedStamp) { if (live.blank) liveBlank(null); }      // (back to a print found before)
+    else if (!(again || retry)) liveBlank({ looking: true });
+    send({ cmd: 'live_pick', job: st.job || '', file: st.file || '', state: st.state || '', total: st.total > 0 ? st.total : 0, have: loadedStamp || '', for: printerId(),
            pct: st.percent >= 0 ? st.percent : -1, remain: st.remaining_min >= 0 ? st.remaining_min : -1, speed: st.speed_pct > 0 ? st.speed_pct / 100 : 0,
            origin: st.origin || '', started: st.started > 0 ? st.started : st.rec_at > 0 ? st.rec_at / 1000 : 0 });     // (when the print started: was it the one OrcaSlicer sent?)
   }
@@ -2362,6 +2382,7 @@
     const s = live.settings || {}, dev = String(msg.dev || '').trim().toUpperCase(), mine = String(s.serial || '').trim().toUpperCase();
     if (dev && mine && dev !== mine) {
       const other = (Array.isArray(s.printers) ? s.printers : []).find((p) => String(p.serial || '').trim().toUpperCase() === dev);
+      if (other) held.delete(other.id);                                       // (its print kept here is no longer what it was last sent)
       toast('Print sent to ' + (other ? other.name : 'another printer') + ': the tab follows ' + printerName() + (other ? '. Pick ' + other.name + ' next to Live to watch it.' : '.'));
       return;
     }
@@ -2369,13 +2390,35 @@
     if (job && R.cid === msg.id) toast('Print sent: this is the slice on screen');
     else {
       toast('Print sent: showing ' + (msg.name || 'its slice') + (msg.when ? ' (sliced ' + msg.when + ')' : ''));
-      send({ cmd: 'load_capture', id: msg.id, quiet: true });
+      send({ cmd: 'load_capture', id: msg.id, quiet: true, for: printerId() });
     }
+  }
+  /* The printer's print is not here: no saved slice is it (the ones with its layer count are other prints: their time is not the printer's),
+     and its file could not be read. Nothing is shown rather than another print's model; the printer's card, the camera and the badge stay.
+     It ends with a print that is found, with a file opened by hand, and when Live is switched off. */
+  function liveBlank(msg) {
+    live.blank = msg || null;
+    $('unknown').hidden = !live.blank;
+    if (live.blank) {
+      const what = (live.st && live.st.job ? '“' + live.st.job + '”' : 'The printer’s print') + (live.st && live.st.total > 0 ? ' (' + live.st.total + ' layers)' : '');
+      $('unknownHead').textContent = msg.looking ? 'Looking for this print’s G-code…' : msg.loading ? 'Loading this print’s G-code…' : 'This print’s G-code is not here';
+      $('unknownWhy').textContent = msg.looking ? what + ': checking which saved slice it is, in its plate file and on the printer. A large file can take a few minutes to read from the printer.'
+        : msg.loading ? what + ': ' + (msg.name || 'its slice') + '.'
+        : what + ': ' + (msg.reason || 'no saved slice is this print') + '.';
+      $('hud').hidden = true; $('legend').hidden = true; $('chg').hidden = true;
+    } else if (job) { $('hud').hidden = false; $('legend').hidden = false; }
+    dirty = true; renderLiveBadge(); liveLearningSay();      // (learning stops while nothing is shown, and starts again with the print)
   }
   function onLivePick(msg) {
     if (!live.on) return;
     if (msg.searching) { live.searching = msg; renderLiveBadge(); return; }     // still looking: not "no saved slice" yet
     live.searching = null;
+    if (!msg.found) liveBlank(msg);
+    else {
+      live.okBy[printerId()] = { key: live.pickKey, stamp: msg.stamp };     // the plugin says this G-code is the print
+      if (msg.same || msg.stamp === loadedStamp) { if (live.blank) liveBlank(null); }
+      else liveBlank({ loading: true, name: msg.name });                     // (it is on its way: shown when it is here)
+    }
     live.noMatch = msg.found ? null : msg;
     live.retryAt = !msg.found && msg.retry > 0 && live.retryN < LIVE_PICK_RETRIES ? performance.now() + msg.retry * 1000 : 0;
     live.misfit = msg.found && msg.misfit ? msg : null;                  // the slice has the printer's layer count but not its time: the badge says so
@@ -2405,7 +2448,7 @@
   function onLiveSettings(msg) {
     const was = live.settings ? printerId() : null;
     live.settings = msg;
-    renderPrinters();
+    renderPrinters(); heldPrune();
     if (was !== null && printerId() !== was) onPrinterChanged(was);
     else if (was === null) live.pfx = printerId();
     if (msg.need) { openLiveDialog(pip.on ? 'camera' : 'live'); return; }
@@ -2431,14 +2474,14 @@
     if (live.st) L.push('printer status: state ' + live.st.state + ', layer ' + live.st.layer + ' / ' + live.st.total + ', ' + live.st.percent + '%, ' + live.st.remaining_min + ' min left (as the printer says), stage ' + live.st.stage + ', print_error ' + (live.st.error > 0 ? (live.st.error_text || live.st.error) : 'none') +
                         ', HMS ' + ((live.st.hms || []).map((h) => h.code + ' (level ' + h.level + ')').join(', ') || 'none') + (live.st.fault ? ', fault: ' + live.st.fault : ''));
     if (live.st) L.push('printer\u2019s job: \u201c' + (live.st.job || '') + '\u201d, file \u201c' + (live.st.file || '') + '\u201d' + (live.st.origin ? ', a ' + live.st.origin + ' print' : '') +
-                        (live.noMatch ? '; no slice found: ' + (live.noMatch.reason || '') + (live.retryAt > 0 ? ' (looking again, try ' + (live.retryN + 1) + ' of ' + LIVE_PICK_RETRIES + ')' : live.retryN ? ' (looked again ' + live.retryN + ' time(s))' : '') : ''));
+                        (live.noMatch ? '; no slice found: ' + (live.noMatch.reason || '') + (live.retryAt > 0 ? ' (looking again, try ' + (live.retryN + 1) + ' of ' + LIVE_PICK_RETRIES + ')' : live.retryN ? ' (looked again ' + live.retryN + ' time(s))' : '') + (live.blank ? '; nothing is shown (no other print in its place)' : '') : ''));
     if (live.settings && Array.isArray(live.settings.printers)) L.push('printer: ' + printerName() + ' (' + printerId() + '), ' + live.settings.printers.length + ' saved; learned timing and the Cam view are kept for each');
     L.push('in view: ' + (away ? 'NO (away since ' + clock(Date.now() - (performance.now() - awayAt)) + ')' : 'yes') + '; Live ' + (live.on ? 'on (' + live.link + ')' : 'off') + '; camera ' + (pip.on ? 'on' : 'off'));
     if (pip.on || cs.records) L.push('camera stream: ' + (cs.ctl ? 'reading' : 'not reading') + ', ' + cs.records + ' pictures, ' + (cs.bytes / 1e6).toFixed(1) + ' MB' + (cs.failed ? '; failed: ' + cs.failed + ' (pictures over messages, a few)' : ''));
     if (pip.on || vid.fed || vid.errors) L.push('camera: ' + ($('pipMsg').textContent ? 'says \u201c' + $('pipMsg').textContent + '\u201d; ' : '') + (vid.fed || vid.errors || vid.unsupported ?
         'video ' + (vid.codec || '?') + ', WebCodecs ' + (typeof VideoDecoder !== 'undefined' ? 'yes' : 'NO') + ' (secure context ' + window.isSecureContext + '), ' + vid.fed + ' fed, ' + vid.drawn + ' drawn, ' + vid.dropped + ' dropped, ' +
         vid.errors + ' errors' + (vid.last ? ' (last: ' + vid.last + ')' : '') + ', ' + $('pipVid').width + 'x' + $('pipVid').height : 'pictures'));
-    L.push('G-code from the plugin: ' + gx.server + ' over the local server, ' + gx.messages + ' over messages' + (gx.fell ? '; the local server could not be read ' + gx.fell + (gx.fell === 1 ? ' time' : ' times') + ', last: ' + gx.why : ''));
+    L.push('G-code from the plugin: ' + gx.server + ' over the local server, ' + gx.messages + ' over messages' + (gx.fell ? '; the local server could not be read ' + gx.fell + (gx.fell === 1 ? ' time' : ' times') + ', last: ' + gx.why : '') + (gx.other ? '; ' + gx.other + ' not shown: asked for a printer that was no longer followed' : ''));
     L.push('background learning: ' + (bgOn() ? 'on' : 'off') + (bgl.mode ? ', replays run ' + (bgl.mode === 'worker' ? 'in a worker' : 'on the page') : '') + '; asked ' + bgl.asked + ' times, last: ' + (bgl.busy ? 'replaying one now' : bgl.last || 'not asked yet') +
            (bgl.log.length ? bgl.log.map((x) => '\n  ' + x).join('') : ''));
     L.push('learned timing: ' + (prefs.learn === false ? 'off' : 'on') + (job ? '; this print is timed ' + (job.learned ? 'with the model ' + job.learned.key + ' (' + job.learned.prints + ' prints): ' + fmtLong(job.total) + ', the ' + (job.aligned ? 'slicer' : 'plan') + ' says ' + fmtLong(job.learned.baseTotal) : 'with the ' + (job.aligned ? 'slicer\u2019s' : 'planner\u2019s') + ' times: ' + fmtLong(job.total)) : ''));
@@ -2468,6 +2511,8 @@
     }
     L.push(job ? 'print on screen: ' + ($('fileName').textContent || '?') + ', ' + job.layers.length + ' layers, bed ' + (job.bed.x1 - job.bed.x0) + ' x ' + (job.bed.y1 - job.bed.y0) +
                  ', slice id ' + (R.cid || 'none (not a saved slice)') + (loadedStamp ? ', stamp ' + loadedStamp : '') : 'print on screen: nothing');
+    if (held.size) L.push('prints kept for the other printers (shown again without reading them when picked): ' +
+                          [...held].map(([id, h]) => id + ' ' + (h.meta.name || '?') + (h.stamp ? ' (stamp ' + h.stamp + ')' : '')).join(', '));
     L.push('anti-aliasing: ' + aaMode() + '; soften ' + softenMode() + '; screen multisampling ' + AA.samples + ' (requested ' + AA.attrAA + ', up to ' + AA.maxSamples + '); ' +
            (AA.webgl2 ? 'WebGL 2' : 'WebGL 1') + '; target ' + AA.w + 'x' + AA.h + ' at ' + AA.scale + 'x; refine ' + AA.refined + '/' + AA_REFINE + '; accumulation ' + (AA.acc ? (AA.accHalf ? 'half float' : '8 bit') : 'none'));
     L.push('printed layers under "Layer only" (with the shadow): ' + ({ ghost: 'ghosted lines', colour: 'lines in colour', mesh: 'the model' }[pastLook()]) + (job && prefs.layerOnly && prefs.shadow ? (pastWanted() ? ', ' + R.pastShown + ' of ' + R.shell.count + ' shell segments shown' : ', not used here (' + (pastLook() === 'mesh' ? 'the model is chosen' : 'no shell lines in this print') + ')') : ''));
@@ -2532,17 +2577,77 @@
     sel.hidden = !host || list.length < 1;
     sel.title = 'The printer Live and the camera follow' + (s.name ? ': ' + s.name : '');
   }
+  /* Each printer keeps its own print and its own view. Leaving a printer, its print (already read and planned) is kept here, with the moment
+     shown, and its view (prefs.viewBy, kept relative to the print as "My view" is). Picking it again puts that print back as it was, without
+     asking the plugin for it and reading it again; Live then only checks it is still what the printer prints (the plugin answers "the same"
+     and sends nothing). A few printers' prints at most are kept (they take memory); one sent something new meanwhile is forgotten. */
+  const held = new Map(), HELD_MAX = 2;
+  /* a G-code the plugin sends for a printer other than the one now followed (asked for before another was picked): not shown. What was kept
+     for that printer is let go, as it was sent something newer; it is asked for again when that printer is picked */
+  function forOther(pid) {
+    if (!pid || pid === printerId()) return false;
+    held.delete(pid); gx.other++;
+    return true;
+  }
+  let viewAfter = null, switchGen = 0;                   // the view of the printer just picked, for the first print shown on it; which switch is the latest
+  const r6 = (x) => Math.round(x * 1e6) / 1e6;
+  function viewNow() {                                   // the view on screen, relative to the print (null: nothing to keep)
+    if (!job) return null;
+    const f = frameOf(), t = controls.target.clone().sub(pipShiftW), v = camera.position.clone().sub(controls.target), dist = v.length();
+    if (!(dist > 1e-6)) return null;
+    return { v: viewCur || null, cam: !!camV.on, dir: v.divideScalar(dist).toArray().map(r6), k: r6(dist / f.d),
+             off: [r6((t.x - f.cx) / f.size), r6((t.y - f.cy) / f.size), r6((t.z - f.cz) / f.size)] };
+  }
+  function viewApply(v) {                                // put a view kept with viewNow (a named view as that view, else where it was)
+    if (!job || !v || typeof v !== 'object') return;
+    if (v.cam && camViewOk()) { camViewEnter(); if (v.v === 'cam') return; }
+    else if (v.v && v.v !== 'cam') { frame(v.v); return; }
+    else camViewLeave();
+    if (!(finite3(v.dir) && finite3(v.off) && v.k > 0.01 && v.k < 100 && Math.hypot(v.dir[0], v.dir[1], v.dir[2]) > 1e-6)) { if (!camV.on) frame(startView()); return; }
+    const f = frameOf(), target = new THREE.Vector3(f.cx + v.off[0] * f.size, f.cy + v.off[1] * f.size, f.cz + v.off[2] * f.size);
+    viewMark(null);
+    place(target, new THREE.Vector3(v.dir[0], v.dir[1], v.dir[2]).normalize().multiplyScalar(v.k * f.d));
+  }
+  function heldKeep(id) {                                // the print on screen is this printer's: keep it for when it is picked again
+    if (!job || !id) return;
+    const meta = Object.assign({}, currentMeta); delete meta.keepTime; delete meta.keepFrac; delete meta.keepView;
+    held.delete(id); held.set(id, { job, text: gcodeText, meta, stamp: loadedStamp, t: simT });
+    while (held.size > HELD_MAX) held.delete(held.keys().next().value);      // (the one left longest ago goes)
+  }
+  function heldPrune() {                                 // printers that were removed
+    const ids = new Set(((live.settings && live.settings.printers) || []).map((p) => p.id));
+    for (const id of [...held.keys()]) if (!ids.has(id)) held.delete(id);
+  }
   /* another printer: what was learned on the old one goes to the old one; Live and the camera follow the new one; the print is timed with what the
      new one has taught, and the Cam view is where its camera is */
-  function onPrinterChanged(old) {
-    const wasLive = live.on, wasCam = pip.on;
+  async function onPrinterChanged(old) {
+    const wasLive = live.on, wasCam = pip.on, id = printerId(), gen = ++switchGen;
     live.pfx = old; learnFlush('printer changed');
-    live.pfx = printerId();
+    live.pfx = id;
     if (wasLive) { live.on = false; $('liveBtn').classList.remove('on'); live.link = 'off'; }      // (the plugin has stopped the old printer's feeds)
     if (wasCam) send({ cmd: 'camera_stop' });
-    send({ cmd: 'load_current' }); live.pickKey = '';                  // what the new printer was last sent (Live then checks it against what it prints)
+    const left = viewNow();
+    if (left) { prefs.viewBy = Object.assign({}, prefs.viewBy && typeof prefs.viewBy === 'object' ? prefs.viewBy : {}, { [old]: left }); savePrefs(); }
+    const back = held.get(id), mine = prefs.viewBy && prefs.viewBy[id];
+    heldKeep(old); held.delete(id);
+    live.pickKey = '';
+    if (back) {                                          // its print is still here: back on screen as it was left, nothing read again
+      if (incoming) { if (incoming.ctl) incoming.ctl.abort(); incoming = null; }      // (a G-code still coming was for the printer left)
+      setPlaying(false, 'another printer was picked');
+      viewAfter = mine ? { id, v: mine } : null;
+      const ok = await showJob(back.job, back.text, Object.assign({}, back.meta, { keepTime: back.t, keepView: true }));
+      if (gen !== switchGen) return;                     // (another printer was picked meanwhile)
+      if (ok && job === back.job) loadedStamp = back.stamp;
+      /* it may have been sent another print since (from OrcaSlicer while the tab was away, say): the plugin sends that one, and nothing when
+         the print kept is still the last it was sent */
+      send({ cmd: 'load_current', have: back.stamp || '', for: id });
+    } else {
+      send({ cmd: 'load_current', for: id });          // what the new printer was last sent (Live then checks it against what it prints)
+      viewAfter = mine ? { id, v: mine } : null;         // its view, for its print when it comes; the print on screen meanwhile is shown in it too
+      if (mine) viewApply(mine);
+    }
     retimeJob(); renderLearn(); syncCamUI();
-    if (camV.on) { if (camViewOk()) camViewPlace(); else frame(startView()); }
+    if (camV.on && !mine) { if (camViewOk()) camViewPlace(); else frame(startView()); }      // (where the new printer's camera is)
     const s = live.settings;
     if (wasLive && s.host && s.serial && s.has_code) liveSet(true);
     if (wasCam && s.host && s.has_code) send({ cmd: 'camera_start' });
@@ -2860,6 +2965,11 @@
       busy(null); toast('Could not read this G-code: ' + err.message, true); console.error(err); return false;
     }
     if (parsed.moves < 2) { busy(null); toast('No moves found in this file.', true); return false; }
+    if (forOther(meta.pid)) { busy(null); return false; }                 // another printer was picked while it was read
+    return showJob(parsed, text, meta);
+  }
+  /* put a read print on screen: one just read (loadText), or one kept from before (a printer picked again, see onPrinterChanged) */
+  async function showJob(parsed, text, meta) {
     // a new G-code replacing one on screen (a re-slice) keeps the view and the time, unless the
     // new print is somewhere else on the bed or shorter than the moment being shown
     const prev = job ? { t: simT, model: job.bed.model } : null;
@@ -2869,6 +2979,7 @@
     resetShadow();
     R.cid = (meta && meta.cid) || '';              // the saved slice this G-code came from: its model is kept with it
     if (codeOpen) { codeScroll.scrollTop = 0; }
+    if (live.blank && (!meta.stamp || meta.stamp === live.pickStamp)) liveBlank(null);      // (the print found, or a file opened by hand: not another one)
     busy('Building paths…', 0.95); await nextFrame();
     for (const k in featVisible) delete featVisible[k];
     buildBed(job.bed);
@@ -2891,10 +3002,13 @@
       const a = prev.model, b = job.bed.model;
       keepView = keepView || (a.minX <= b.maxX && b.minX <= a.maxX && a.minY <= b.maxY && b.minY <= a.maxY);
     } else simT = 0;
-    if (camV.on) { if (!camViewOk()) frame(startView()); else if (camViewUntouched()) camViewPlace(); }               // (the camera's view stays while prints change, unless the plate is not the A1's)
+    const pv = viewAfter && viewAfter.id === printerId() ? viewAfter.v : null; viewAfter = null;      // the first print shown after a printer was picked: that printer's view
+    if (pv) { /* (put once the scene is placed, below) */ }
+    else if (camV.on) { if (!camViewOk()) frame(startView()); else if (camViewUntouched()) camViewPlace(); }               // (the camera's view stays while prints change, unless the plate is not the A1's)
     else if (!keepView) frame(startView());
     renderFlags();
     updateScene(true); updateHud();
+    if (pv) viewApply(pv);
     if (dbg.on) dbgJob();
     if (live.on) liveRecompute();
     busy(null);
@@ -2959,7 +3073,7 @@
      is another print; leaving the tab and coming back is not. The model counts a print once, however many times its stretches are folded in. */
   /* tell the plugin whether the tab learns from the print it follows live: its recording of those reports is then not learned from again */
   function liveLearningSay() {
-    const on = !!(live.on && job && job.baseDur && live.st && live.matches && prefs.learn !== false && !(live.misfit && live.misfit.stamp === loadedStamp));
+    const on = !!(live.on && job && job.baseDur && live.st && live.matches && !live.blank && prefs.learn !== false && !(live.misfit && live.misfit.stamp === loadedStamp));
     if (on !== live.learnSaid) { live.learnSaid = on; send({ cmd: 'live_learning', on: on }); }
   }
   /* ---- background learning: prints the plugin recorded while the tab was closed or followed another printer. One at a time, when the tab
@@ -3142,12 +3256,12 @@
      every message is a script OrcaSlicer's web view keeps, so a large print sent as messages stayed in its memory. When the address
      cannot be read the plugin is asked to send it the old way, in chunks over messages. */
   let incoming = null;
-  const gx = { server: 0, messages: 0, fell: 0, why: '' };            // how the G-code came (problem report)
+  const gx = { server: 0, messages: 0, fell: 0, why: '', other: 0 };            // how the G-code came (problem report)
   const GCODE_STALL_MS = 20000;                                        // no data for this long: the read is given up, and it comes by messages
   async function gcodeRead(msg) {
     if (incoming && incoming.ctl) incoming.ctl.abort();
     const ctl = new AbortController();
-    const inc = incoming = { id: msg.id, name: msg.name, size: msg.size, when: msg.when, stamp: msg.stamp, cid: msg.cid || '', ctl: ctl };
+    const inc = incoming = { id: msg.id, name: msg.name, size: msg.size, when: msg.when, stamp: msg.stamp, cid: msg.cid || '', pid: msg.pid || '', ctl: ctl };
     busy('Receiving ' + (msg.name || 'G-code') + '…', 0.02);
     let timer = 0, stalled = false, text = null, why = '';
     const arm = () => { clearTimeout(timer); timer = setTimeout(() => { stalled = true; ctl.abort(); }, GCODE_STALL_MS); };
@@ -3179,7 +3293,7 @@
     }
     incoming = null; gx.server++;
     $('plateSel').hidden = true; pendingPlates = null;
-    loadText(text, { name: inc.name, when: inc.when, cid: inc.cid }).then((ok) => { if (ok) loadedStamp = inc.stamp || null; });
+    loadText(text, { name: inc.name, when: inc.when, cid: inc.cid, pid: inc.pid, stamp: inc.stamp || '' }).then((ok) => { if (ok) loadedStamp = inc.stamp || null; });
   }
   function requestLatest(quiet) {
     if (!host) { toast('Latest slice is only available inside OrcaSlicer.', true); return; }
@@ -3222,9 +3336,10 @@
         considerLatest(msg.latest);
         break;
       case 'gcode_begin':
+        if (forOther(msg.pid)) break;                                   // asked for the printer left: not shown on this one
         if (msg.url) { gcodeRead(msg); break; }                       // read from the local server
         if (incoming && incoming.ctl) incoming.ctl.abort();
-        incoming = { id: msg.id, name: msg.name, size: msg.size, when: msg.when, stamp: msg.stamp, cid: msg.cid || '', parts: new Array(msg.chunks), got: 0 };
+        incoming = { id: msg.id, name: msg.name, size: msg.size, when: msg.when, stamp: msg.stamp, cid: msg.cid || '', pid: msg.pid || '', parts: new Array(msg.chunks), got: 0 };
         busy('Receiving ' + (msg.name || 'G-code') + '…', 0.02);
         break;
       case 'gcode_chunk':
@@ -3238,7 +3353,7 @@
         if (inc.got !== inc.parts.length) { busy(null); toast('The G-code transfer was incomplete; try again.', true); break; }
         gx.messages++;
         $('plateSel').hidden = true; pendingPlates = null;
-        loadText(inc.parts.join(''), { name: inc.name, when: inc.when, cid: inc.cid }).then((ok) => { if (ok) loadedStamp = inc.stamp || null; });
+        loadText(inc.parts.join(''), { name: inc.name, when: inc.when, cid: inc.cid, pid: inc.pid, stamp: inc.stamp || '' }).then((ok) => { if (ok) loadedStamp = inc.stamp || null; });
         break;
       }
       case 'save_wait': {                                     // the plugin is waiting for the user's answer to OrcaSlicer's permission prompt for the chosen folder: the page waits too
@@ -3853,7 +3968,7 @@
   window.PlaybackApp = { _stops() { return stops.slice(); }, _leaveGrace(ms) { if (ms !== undefined) leaveGraceMs = ms; return leaveGraceMs; }, loadText, seek, setPlaying, live, liveSet, dbg, dbgSave, onLeave, onReturn, toast, openReport, reportText, get away() { return away; },
                          get looping() { return !!rafId; }, get pendingSent() { return pendingSent; }, get job() { return job; }, get time() { return simT; },
                          setPrefs(p) { Object.assign(prefs, p); syncOptionUI(); if ('aa' in p || 'soften' in p || 'softenMode' in p) aaChanged(); if (job) { if ("lines" in p) buildPaths(); else rebuildObjects(); computeColors(); if (R.main.userData.thin) R.main.geometry.attributes.color.needsUpdate = true; else R.main.geometry.setColors(R.col); updateScene(true); updateHud(); } },
-                         frame, onHostMessage,
+                         frame, onHostMessage, _held() { return [...held.keys()]; }, _viewNow() { return viewNow(); }, _loadedStamp(s) { if (s !== undefined) loadedStamp = s; return loadedStamp; },
                          // tests: camera state and the screen position of a bed point
                          _pick(x, y) { const r = canvas.getBoundingClientRect(); const rc = new THREE.Raycaster();
                                        camera.updateMatrixWorld(); rc.setFromCamera(new THREE.Vector2((x - r.left) / r.width * 2 - 1, -(y - r.top) / r.height * 2 + 1), camera);

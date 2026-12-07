@@ -161,18 +161,42 @@ print('files named like the job: newest first, every folder, until one has the j
 
 # ---- 4) nothing named like the job (renamed by the cloud, started on the printer's screen): its newest files, a plate with the layers only
 reset()
+mine = capture('My own slice', gcode(20, 'mine'))                 # what OrcaSlicer sliced last: the Latest slice, whatever the printer has
 server['files'].update({'/cache/Untitled.3mf': (threemf({1: 31, 2: 12}), now - 600), '/cache/Newest.3mf': (threemf({1: 9}), now - 120),
                         '/cache/Ancient.3mf': (threemf({1: 31}), now - 9 * 86400)})
 res = pick('Some job', '', 31)
 assert res['found'] and res['layers'] == 31 and 'Untitled.3mf#plate_1' in res['name'], res
 assert Printer.opened[-1].retr == ['/cache/Newest.3mf', '/cache/Untitled.3mf'], Printer.opened[-1].retr
 kept = mod.list_captures()
-assert [m['layers'] for m in kept] == [31], ('the plates that are not the print are not kept', [(m['name'], m['layers']) for m in kept])
+assert sorted(m['layers'] for m in kept) == [20, 31], ('the plates that are not the print are not kept', [(m['name'], m['layers']) for m in kept])
+left = sorted(f for f in os.listdir(mod.CAPTURE_DIR) if f.endswith('.gcode'))
+assert left == sorted(m['file'] for m in kept), ('nor is their G-code (Matt\'s A1: 28 MB left behind on every look)', left)
+assert mod.read_capture_meta()['id'] == mine['id'], ('the Latest slice is still OrcaSlicer\'s, not a copy read from the printer', mod.read_capture_meta()['name'])
 n = len(Printer.opened)
 mod._FETCH_FAILED.clear()
 res = pick('Some job', '', 31, task='again', have=res['stamp'])
 assert res['found'], 'saved now: found among the slices'
 print('no file named like the job: the printer\'s newest files, and only a plate with its layers is kept: ok')
+
+# ---- 4b) what earlier builds left: G-code no slice points to, and latest.json pointing at a dropped copy or at a printer's copy
+gone = os.path.join(mod.CAPTURE_DIR, '1700000000001.gcode'); open(gone, 'w').write('G1\n'); os.utime(gone, (now - 3600, now - 3600))
+young = os.path.join(mod.CAPTURE_DIR, '1700000000002.gcode'); open(young, 'w').write('G1\n')          # (being saved: its facts come next)
+copy = next(m for m in mod.list_captures() if m['layers'] == 31)
+mod.write_json(mod.CAPTURE_META, dict(mod._bare(copy)))
+open(os.path.join(mod.CAPTURE_DIR, 'x.gcode'), 'w').write('G1\n'); os.utime(os.path.join(mod.CAPTURE_DIR, 'x.gcode'), (now - 3600, now - 3600))
+PageCls()                                                                # the plugin starting (OrcaSlicer opening) tidies up
+for _ in range(50):
+    if not os.path.exists(gone): break
+    time.sleep(0.05)
+assert not os.path.exists(gone) and os.path.exists(young), 'an old G-code no slice points to goes; one being saved stays'
+assert mod.read_capture_meta()['id'] == mine['id'], ('a printer\'s copy as the Latest slice: put back to OrcaSlicer\'s', mod.read_capture_meta()['name'])
+mod.write_json(mod.CAPTURE_META, {'id': '1700000000009', 'file': '1700000000002.gcode', 'name': 'dropped', 'time': now})
+mod.tidy_captures(); assert mod.read_capture_meta()['id'] == mine['id'], 'one whose facts are gone: put back too'
+os.remove(young)
+mod.drop_capture(mod._bare(next(m for m in mod.list_captures() if m['id'] == mine['id'])))
+assert mod.read_capture_meta() is None and not os.path.exists(mod.CAPTURE_META), 'only printer copies left: no Latest slice rather than one of them'
+print('leftovers of earlier builds: stray G-code removed, the Latest slice put back to OrcaSlicer\'s: ok')
+assert mod.FETCH_MAX_BYTES >= 1 << 30 and mod.IMPORT_MAX_BYTES >= 1 << 30, 'a day-long print (hundreds of MB) can be read from the printer and saved'
 
 # ---- 5) a slice of another model with as many layers, never sent to this printer, is not taken for the job: the printer's file is
 reset()

@@ -54,7 +54,10 @@ assert (m['fan_part_raw'], m['fan_aux_raw'], m['fan_chamber_raw']) == ('15', '6'
 assert m['fan_part'] != m['fan_aux'], 'the part and aux fans come from different fields and are never mixed up'
 assert (m['stage'], m['stage_text'], m['error']) == (7, 'Heating the nozzle', 0), m
 assert m['state'] == 'running' and m['layer'] == 4, 'the rest of the report is kept'
-for code, text in ((0, ''), (255, ''), (-1, ''), (4, 'Changing filament'), (16, 'Paused by the user'), (99, 'stage 99')):
+for code, text in ((0, ''), (255, ''), (-1, ''), (4, 'Changing filament'), (16, 'Paused by the user'), (99, 'stage 99'),
+                   (73, 'Build plate alignment detection'), (74, 'Heated bed foreign object detection'), (24, 'Loading filament'),
+                   (54, 'Waiting for the heatbed temperature'), (51, 'Printing calibration lines'),
+                   (49, 'Heating the chamber'), (39, 'Nozzle offset calibration')):
     b.push({'print': {'stg_cur': code}}); m = wait_for(q, lambda m, c=code: m.get('stage') == c); assert m['stage_text'] == text, (code, m['stage_text'])
 b.push({'print': {'print_error': 83886080}}); assert wait_for(q, lambda m: m.get('error') == 83886080)['error'] == 83886080
 b.push({'print': {'cooling_fan_speed': '99', 'bed_temper': 'warm'}})

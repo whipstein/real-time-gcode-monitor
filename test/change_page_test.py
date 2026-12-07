@@ -51,6 +51,30 @@ with sync_playwright() as p:
     assert card()['fill'] < 2, 'it starts at the beginning'
     print('change card: hidden outside, phase / colours / progress inside: ok')
 
+    # ---- following a print live: the replay waits at the end of the change while the printer has gone on (cleaning the nozzle): no card
+    at = c['t1'] - 0.05
+    ev("t=>PlaybackApp.seek(t)", at); pg.wait_for_timeout(250)
+    assert card()['hidden'] is False and card()['phase'], 'at the end of the change'
+    lnum = ev("t=>{const L=PlaybackApp.job.layers, so=L[0]&&L[0].start?1:0; return L.findIndex(l=>l.t0<=t&&t<l.t1)-so+1}", at)
+    ev("()=>PlaybackApp.liveSet(true)"); pg.wait_for_timeout(100)
+    hold = dict(cmd='live_status', link='online', state='paused', layer=lnum, total=0, percent=-1, remaining_min=-1, job='Tubs', task='71', error=0,
+                error_text='', hms=[], fault='', speed_pct=100, speed_name='Standard', speed_level=2, speed_mag=100)
+    ev("()=>PlaybackApp._loadedStamp('kT')")                     # (as the plugin's G-code would have it)
+    ev("s=>PlaybackApp.onHostMessage(s)", dict(hold, stage=0, stage_text='x')); pg.wait_for_timeout(100)
+    ev("m=>PlaybackApp.onHostMessage(m)", dict(cmd='live_pick_result', found=True, same=True, stamp='kT', name='b', layers=0)); pg.wait_for_timeout(100)   # the plugin: this is the print
+    def shown(stage):
+        ev("s=>PlaybackApp.onHostMessage(s)", dict(hold, stage=stage, stage_text='x')); pg.wait_for_timeout(300)
+        assert abs(ev("()=>PlaybackApp.time") - at) < 0.5 and ev("()=>PlaybackApp.live.on"), 'the replay holds where it was'
+        return not card()['hidden']
+    assert shown(4) and shown(24) and shown(22) and shown(0) and shown(-1), 'changing, loading or unloading filament (or no stage said): the card stays'
+    assert not shown(14), 'cleaning the nozzle: the printer is not changing filament any more'
+    assert not shown(13), 'nor while homing'
+    assert shown(4), 'and back when it changes filament again'
+    ev("()=>PlaybackApp.liveSet(false)"); pg.wait_for_timeout(250)
+    ev("t=>PlaybackApp.seek(t)", at); pg.wait_for_timeout(250)
+    assert card()['hidden'] is False, 'Live off: the replay alone decides'
+    print('following a print live, the card goes when the printer has moved on from the change: ok')
+
     # ---- the timeline band: from the old colour to the new one, along the lower half of the track
     ev("t=>PlaybackApp.seek(t)", 0); pg.wait_for_timeout(250)
     px = ev("""(c)=>{const cv=document.getElementById('tlc'), g=cv.getContext('2d'), w=cv.clientWidth, d=cv.width/w, tot=PlaybackApp.job.total;

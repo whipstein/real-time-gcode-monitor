@@ -166,7 +166,7 @@ with sync_playwright() as p:
     assert 'looking for the printer' in badge() and 'no saved slice' not in badge() and f'{layers + 7} layers' in badge(), badge()
     pg.evaluate("m => PlaybackApp.onHostMessage(m)", {'cmd': 'live_pick_result', 'found': False, 'reason': 'none of the 3 saved slice(s) has 40 layers', 'job': 'Cylinder', 'total': layers + 7})
     pump(pg, 300)
-    assert 'no saved slice is the printer' in badge() and 'looking for' not in badge(), badge()
+    assert 'this print’s G-code is not here' in badge() and 'looking for' not in badge(), badge()
     pg.evaluate("m => PlaybackApp.onHostMessage(m)", {'cmd': 'live_pick_result', 'found': False, 'searching': True, 'reason': 'looking', 'job': 'Cylinder', 'total': layers + 7})
     pump(pg, 200)
     pg.evaluate("m => PlaybackApp.onHostMessage(m)", {'cmd': 'live_pick_result', 'found': True, 'same': True, 'stamp': 'k1', 'name': 'x', 'layers': layers + 7, 'sent': True, 'when': 'now'})
@@ -243,7 +243,7 @@ with sync_playwright() as p:
     assert pg.evaluate("()=>document.getElementById('liveBadge').className").count('warn') == 1, 'a warning'
     st9(14, 146, '902'); pump(pg, 500)
     assert len(picks()) == n9 + 2, 'it does not fit and nothing better was found: look again (the plugin does the searching, at its own pace)'
-    assert '(14%, 146 min left)' in badge(), badge()
+    assert 'this print’s G-code is not here: looking again shortly' in badge(), ('the plugin\'s answer to that look: no slice is the print, so nothing is shown (build 84)', badge())
     pg.evaluate("m => PlaybackApp.onHostMessage(m)", dict(one, misfit=True, recheck=True)); pump(pg, 200)
     pg.evaluate("()=>{PlaybackApp.live.pickAt = -1e9}")
     st9(15, 144, '902'); pump(pg, 500)

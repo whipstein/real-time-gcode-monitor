@@ -155,6 +155,12 @@ label.inline { display: inline-flex; align-items: center; gap: 5px; color: var(-
 #viewbtns button.on { border-color: var(--accent); }
 /* the outline of the camera's picture in the Cam view, and the rest of the window a little darker */
 
+#unknown { inset: 0; display: grid; place-items: center; background: var(--bg); }
+#unknown[hidden] { display: none; }
+#unknown .box { max-width: 520px; text-align: center; padding: 26px; }
+#unknown h2 { margin: 0 0 8px; font-size: 17px; }
+#unknown p { color: var(--muted); margin: 0 0 10px; }
+#unknown .hint { font-size: 12px; }
 #empty { inset: 0; display: grid; place-items: center; pointer-events: auto; background: var(--bg); overflow: auto; }
 #empty .box { width: 100%; max-width: 520px; box-sizing: border-box; text-align: center; padding: 26px; }
 #empty h2 { margin: 12px 0 6px; font-size: 17px; }
@@ -392,6 +398,13 @@ html.dragging, html.dragging * { user-select: none !important; -webkit-user-sele
 
   <div id="stage">
     <canvas id="gl" tabindex="0"></canvas>
+    <div id="unknown" class="overlay" hidden>
+      <div class="box">
+        <h2 id="unknownHead">This print’s G-code is not here</h2>
+        <p id="unknownWhy"></p>
+        <p class="hint">Nothing is shown rather than another print. Open the file that is printing, or it appears here once the plugin can read it.</p>
+      </div>
+    </div>
     <div id="hud" class="overlay" hidden>
       <div class="t" id="hTimer" title="Click to switch between the time passed and the time left"><span id="hTime">0:00</span> <small><span id="hOf">/</span> <span id="hTotal">0:00</span></small></div>
       <div class="layerBox"><span class="lk">Layer</span><span class="lv" id="hLayer">–</span></div>

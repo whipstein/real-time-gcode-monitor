@@ -96,7 +96,7 @@ with sync_playwright() as p:
     assert begin['url'].startswith('http://127.0.0.1:') and begin['size'] == len(big.encode()) and begin['cid'] == cid1, begin
     assert not since(n, 'gcode_chunk') and not since(n, 'gcode_end'), 'none of it over messages'
     assert sum(sizes[s0:]) < 64 * 1024, ('the messages carry no G-code', sum(sizes[s0:]), len(big))
-    assert gx(pg) == {'server': 1, 'messages': 0, 'fell': 0, 'why': ''}, gx(pg)
+    assert gx(pg) == {'server': 1, 'messages': 0, 'fell': 0, 'why': '', 'other': 0}, gx(pg)
     full = pg.evaluate("()=>[PlaybackApp.job.moves, PlaybackApp.job.layers.length]")
     assert page_cap.gcode_ways['server'] == 1 and mod.camera_hub().files_served >= 1
     assert not any(isinstance(v[0], bytes) for v in mod.camera_hub().files.values()), 'the plugin let go of it once read'

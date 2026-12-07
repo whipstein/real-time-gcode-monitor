@@ -203,18 +203,19 @@ assert res['stamp'] == 'k' + bare['id'] and res['recheck'] is False, 'a slice wi
 reset(); old = capture('Job', plate_gcode(23, 60)); mod._IMPORT_LOG.clear()
 print('a slice that fits the printer\'s numbers, at any speed, is shown without a search: ok')
 
-# no plate file is known: the slice stays, but is said not to fit; the tab is told to look again
+# no plate file is known: the slice is not the print (its time is not the printer's), so nothing is shown rather than it (build 84; it was
+# shown before and said not to fit)
 res, got = pick(15, 25)
-assert res['found'] and res['stamp'] == 'k' + old['id'] and res['misfit'] is True and res['recheck'] is True, res
+assert not res['found'] and res['blank'] and "do not fit the printer's time (15% done, 25 min left)" in res['reason'] and 'stamp' not in res, res
 lookups = searched(got)
 assert len(lookups) == 1 and 'does not fit the printer' in lookups[0]['reason'] and "looking for this print's G-code" in lookups[0]['reason'], lookups
 assert 'does not fit what the printer shows (15% and 25 min left)' in mod._LIVE_JOB['fit'] and 'no plate file or printer copy' in mod._LIVE_JOB['fit'], mod._LIVE_JOB['fit']
 assert not mod.current_capture(), 'a misfit is not tied to the print that was sent'
 other = capture('Job', plate_gcode(14, 20)); mod.tag_sent(JOBN)                  # the send was tied to the newest slice, which has another layer count
 res, got = pick(15, 25)
-assert res['stamp'] == 'k' + old['id'] and res['misfit'] is True and mod.current_capture()['id'] == other['id'], 'a send is not moved onto a slice the printer\'s time contradicts'
+assert res['blank'] and mod.current_capture()['id'] == other['id'], 'a send is not moved onto a slice the printer\'s time contradicts'
 assert not [m for m in mod.list_captures() if m['id'] == old['id'] and m.get('sent')]
-print('no G-code for the print to be found: the slice stays and is said not to fit: ok')
+print('no G-code for the print to be found: nothing is shown rather than a slice that does not fit: ok')
 
 # the plate file the print came from is on disk (OrcaSlicer opened it): its G-code is saved, and it is the one that fits
 three = make_3mf(os.path.join(work, FILEN), 30)
@@ -236,8 +237,8 @@ reset(); old = capture('Job', plate_gcode(23, 60)); mod._FILE_EVENTS.clear(); mo
 three = make_3mf(os.path.join(work, FILEN), 90)
 page.on_lifecycle_event(types.SimpleNamespace(name='ProjectOpened'), types.SimpleNamespace(name=three, msg='', code=None, source='', device_id='', job_id=''))
 res, got = pick(15, 25)
-assert res['found'] and res['misfit'] is True and res['recheck'] is True and res['alike'] == 2, res
-print('a plate file that does not fit either changes nothing: ok')
+assert not res['found'] and res['blank'] and 'the 2 with 23 layers' in res['reason'], res
+print('a plate file that does not fit either: still nothing shown: ok')
 
 # an early place holds a plate that does not fit (another plate of the same file), and the printer's own copy holds the one that does: the search goes on
 reset(); old = capture('Job', plate_gcode(23, 60)); mod._FILE_EVENTS.clear(); mod._IMPORT_LOG.clear()

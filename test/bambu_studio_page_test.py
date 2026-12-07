@@ -31,7 +31,9 @@ with sync_playwright() as p:
     no = dict(cmd='live_pick_result', found=False, job='Cube Box', total=st['total'], retry=0.6,
               reason="none of the 3 saved slice(s) has %d layers" % st['total'])
     ev("m=>PlaybackApp.onHostMessage(m)", no); pg.wait_for_timeout(100)
-    assert 'not on the printer yet, looking again shortly' in badge(), badge()
+    assert 'this print’s G-code is not here: looking again shortly' in badge(), badge()
+    vis = lambda i: ev("i=>!document.getElementById(i).hidden", i)
+    assert vis('unknown') and not vis('hud') and 'Cube Box' in ev("()=>document.getElementById('unknownWhy').textContent"), 'nothing is shown rather than another print'
     rep = ev("()=>PlaybackApp.reportText()")
     assert 'printer’s job: “Cube Box”, file “/data/Metadata/plate_1.gcode”, a cloud print; no slice found: none of the' in rep \
         and '(looking again, try 1 of 6)' in rep, rep[:2500]
@@ -43,9 +45,9 @@ with sync_playwright() as p:
     for _ in range(10):                                  # it keeps not finding it: a few times only
         ev("m=>PlaybackApp.onHostMessage(m)", no); pg.wait_for_timeout(700); status()
     assert len(picks()) == 1 + 6, ('six times at most', len(picks()))
-    assert 'open the file you sent' in badge(), badge()
+    assert 'nothing is shown' in badge(), badge()
     rep = ev("()=>PlaybackApp.reportText()")
-    assert '(looked again 6 time(s))' in rep, rep[:2500]
+    assert '(looked again 6 time(s)); nothing is shown' in rep, rep[:2500]
     ev("m=>PlaybackApp.onHostMessage(m)", dict(no, retry=0)); pg.wait_for_timeout(700); status()
     assert len(picks()) == 7
     print('and gives up after six looks, back to "open the file you sent": ok')
@@ -55,11 +57,45 @@ with sync_playwright() as p:
     st.update(job='Other', total=layers + 9, rec_at=1764800123000); status()
     assert len(picks()) == 8 and picks()[-1]['started'] == 1764800123, picks()[-1]
     ev("m=>PlaybackApp.onHostMessage(m)", dict(no, retry=0, job='Other')); pg.wait_for_timeout(700); status(); status()
-    assert len(picks()) == 8 and 'open the file you sent' in badge(), (len(picks()), badge())
+    assert len(picks()) == 8 and 'nothing is shown' in badge(), (len(picks()), badge())
     st.update(started=1764800000)
     ev("m=>PlaybackApp.onHostMessage(m)", dict(no, job='Other')); pg.wait_for_timeout(700); status()
     assert len(picks()) == 9 and picks()[-1]['started'] == 1764800000, ('a new job may be looked for again; the printer\'s start time first', picks()[-1])
     print('a new job starts the count again; no retry asked, none made: ok')
+    # found: the print is shown again; a file opened by hand also ends it; Live off too
+    ev("m=>PlaybackApp.onHostMessage(m)", dict(cmd='live_pick_result', found=True, same=True, stamp='kX', name='Other', layers=layers)); pg.wait_for_timeout(150)
+    assert not vis('unknown') and vis('hud'), 'found: shown'
+    ev("m=>PlaybackApp.onHostMessage(m)", dict(no, job='Other')); pg.wait_for_timeout(150); assert vis('unknown')
+    ev("t=>PlaybackApp.loadText(t,{name:'Opened by hand'})", GCODE); pg.wait_for_timeout(800); assert not vis('unknown') and vis('hud'), 'a file opened by hand'
+    ev("m=>PlaybackApp.onHostMessage(m)", dict(no, job='Other')); pg.wait_for_timeout(150); assert vis('unknown')
+    ev("()=>PlaybackApp.liveSet(false)"); pg.wait_for_timeout(150); assert not vis('unknown'), 'Live off'
+    print('nothing shown until a print is found, a file is opened or Live goes off: ok')
+
+    # ---- following live, a print is shown only once the plugin has said which G-code it is (Matt, 6 Dec: the plugin was still reading the
+    # printer's file, minutes, and the tab went on showing another plate meanwhile)
+    def gcode(nm, stamp):
+        ev("m=>PlaybackApp.onHostMessage(m)", dict(cmd='gcode_begin', id='g' + stamp, name=nm, size=len(GCODE), when='now', stamp=stamp, chunks=1, pid=''))
+        ev("m=>PlaybackApp.onHostMessage(m)", dict(cmd='gcode_chunk', id='g' + stamp, i=0, data=GCODE))
+        ev("m=>PlaybackApp.onHostMessage(m)", dict(cmd='gcode_end', id='g' + stamp)); pg.wait_for_timeout(900)
+    head = lambda: ev("()=>document.getElementById('unknownHead').textContent")
+    ev("()=>PlaybackApp.liveSet(true)"); pg.wait_for_timeout(150)
+    st.update(job='Big print', total=layers, started=0, rec_at=0); status()
+    assert vis('unknown') and not vis('hud') and head().startswith('Looking for'), ('a new print: nothing until it is known', head())
+    assert 'looking for the printer’s print' in badge(), badge()
+    ev("m=>PlaybackApp.onHostMessage(m)", dict(cmd='live_pick_result', found=False, searching=True, reason='looking', job='Big print', total=layers)); pg.wait_for_timeout(150)
+    assert vis('unknown') and head().startswith('Looking for'), 'still looking (reading the printer\'s file)'
+    ev("m=>PlaybackApp.onHostMessage(m)", dict(cmd='live_pick_result', found=True, same=False, stamp='kBIG', name='Big print', layers=layers)); pg.wait_for_timeout(150)
+    assert vis('unknown') and head().startswith('Loading') and 'loading the printer’s print' in badge(), (head(), badge())
+    gcode('Another print', 'kOTHER')
+    assert vis('unknown'), 'another G-code that arrives meanwhile is not shown as the print'
+    gcode('Big print', 'kBIG')
+    assert not vis('unknown') and vis('hud') and ev("()=>document.getElementById('fileName').textContent") == 'Big print', 'the one found: shown'
+    # Live off and on again (or this printer picked again): the print found is still on screen, so it is shown while the plugin checks it
+    ev("()=>PlaybackApp.liveSet(false)"); ev("()=>PlaybackApp.liveSet(true)"); pg.wait_for_timeout(150); status()
+    assert picks()[-1]['have'] == 'kBIG' and not vis('unknown'), 'a print already found stays on screen'
+    st.update(job='Next print', total=layers + 2); status()
+    assert vis('unknown') and head().startswith('Looking for'), 'the next print: nothing until it is known'
+    print('following live, a print is shown only once the plugin has said which G-code it is: ok')
     b.close()
 assert not errs, errs
 print('Bambu Studio print, the tab: all ok')

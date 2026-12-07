@@ -140,8 +140,9 @@ with sync_playwright() as p:
     layers = ev("()=>PlaybackApp.job.layers.length"); so = 1 if ev("()=>!!PlaybackApp.job.layers[0].start") else 0
     base = dict(cmd='live_status', link='online', state='running', layer=2, total=layers - so, percent=-1, remaining_min=3, job='Tubs', task='77', stage=0, error=0,
                 error_text='', hms=[], fault='', speed_pct=100, speed_name='Standard', speed_level=2, speed_mag=100, nozzle=220, nozzle_target=220, bed=60, bed_target=60, line=-1)
-    ev("()=>PlaybackApp.liveSet(true)"); pg.wait_for_timeout(100)
+    ev("()=>PlaybackApp.liveSet(true)"); ev("()=>PlaybackApp._loadedStamp('kT')"); pg.wait_for_timeout(100)      # (as the plugin's G-code would have it)
     host(dict(base, rec_at=1234567)); pg.wait_for_timeout(100)
+    host(dict(cmd='live_pick_result', found=True, same=True, stamp='kT', name='Cyl test', layers=layers - so)); pg.wait_for_timeout(100)   # the plugin: this is the print
     say = got('live_learning'); assert say and say[-1]['on'] is True, say
     assert ev("()=>PlaybackApp.live.printId.at") == 1234567, 'the print counted as the plugin\'s recording of it'
     host(dict(base, layer=3, total=layers + 9)); pg.wait_for_timeout(100)

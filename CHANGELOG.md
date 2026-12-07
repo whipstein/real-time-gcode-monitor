@@ -3,6 +3,13 @@
 ## Unreleased
 - The G-code the tab shows is read from the plugin's local server instead of being sent through OrcaSlicer's page messages, so a large print no longer stays in the web view's memory each time it is loaded (if the tab cannot read the local server, it is sent the old way, and the problem report says why)
 - Prints sent from Bambu Studio, Bambu Handy or Bambu's cloud: Live reads the print's G-code from the printer's own copy, wherever the printer keeps it and however it spells its name, and looks again when the printer writes it only after the print has started; the last print sent from OrcaSlicer (or another slice with the same number of layers) is no longer replayed in its place: the printer's start time shows OrcaSlicer did not send it; background learning reads the printer's copy for such prints too
+- Switching printers: each printer keeps its own view (the angle and zoom it was left at), and a printer picked again shows its print straight away, where it was left, instead of loading and reading it again (Live then only checks it is still the print on the printer)
+- A print found on the printer by reading its newest files no longer replaces the Latest slice, and the files read that were not the print no longer stay on disk (older leftovers are removed when OrcaSlicer starts)
+- Following a print live, its model is shown only once the plugin has confirmed which G-code it is: while it looks (reading a large file from the printer can take minutes) the view says so instead of showing another print
+- When no saved slice is the printer's print (none with its layer count also has its time) and its file cannot be read, Live shows nothing and says why, instead of another print's model
+- Large prints: files of up to 1 GB are read from the printer and saved (was 160 MB), so a day-long print's G-code can be pulled from it
+- A print sent from OrcaSlicer while another plate of the project had just been sliced: Live shows the plate the printer is printing (the one with its layer count and time, sliced just before the send), also after OrcaSlicer is restarted
+- X2D stages named: nozzle offset calibration, heating the chamber, printing calibration lines, waiting for the heatbed temperature, build plate alignment detection, heated bed foreign object detection; the filament change card no longer stays up after the printer has moved on (at the start of a print it stayed on "Returning to the print" while the printer was cleaning the nozzle)
 
 ## v2.0.0 (2026-12-01)
 - New name: Real-time G-code Monitor, an independent continuation of NickChung's Real G-code Playback. The tab (Playback), the capture step in process presets and the plugin files keep their names, so saved printers, learned timing and settings carry over
