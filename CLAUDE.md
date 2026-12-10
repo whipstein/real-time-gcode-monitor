@@ -51,6 +51,8 @@ node test/<name>.js  /  cd test && python3 <name>.py     # one test
 4. Run the full suite before handing over.
 5. Matt deploys `dist/orca_playback_local.py` with `python3 tools/deploy_local.py --build` and a right-click **Reload** in OrcaSlicer's
    Plugins window. Tell him the build number and what to check on the printer.
+6. Commit and push to `main` after every finished update, without waiting to be asked (Matt's standing instruction, 10 Dec 2026).
+   Don't change the version in `src/changelog.json` while doing so (see Releasing below).
 
 Style: comments and user-facing text are plain English, full sentences, no jargon (the existing code is the model: comments explain why,
 in the printer's terms). Problem-report lines go in `reportText()` (app.js) and `report_text()` / `activity()` (plugin.py); add a line for
