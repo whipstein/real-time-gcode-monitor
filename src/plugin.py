@@ -53,6 +53,7 @@ entered (OrcaSlicer asks first). No processes started.
 import base64
 import ftplib
 import glob
+import gzip
 import hashlib
 import html
 import itertools
@@ -1848,9 +1849,9 @@ STAGES = {1: "Auto bed leveling", 2: "Heating the bed", 3: "Sweeping the XY mech
           10: "Inspecting the first layer", 11: "Identifying the build plate", 12: "Calibrating micro lidar",
           13: "Homing the toolhead", 14: "Cleaning the nozzle tip", 15: "Checking the nozzle temperature",
           16: "Paused by the user", 17: "The front cover fell", 18: "Calibrating the lidar", 19: "Calibrating extrusion flow",
-          20: "Paused: nozzle temperature fault", 21: "Paused: bed temperature fault", 22: "Unloading filament", 24: "Loading filament",
+          20: "Paused: nozzle temperature fault", 21: "Paused: bed temperature fault", 22: "Unloading filament", 24: "Loading filament", 29: "Cooling the chamber",
           39: "Nozzle offset calibration", 49: "Heating the chamber", 51: "Printing calibration lines", 54: "Waiting for the heatbed temperature", 73: "Build plate alignment detection",
-          74: "Heated bed foreign object detection"}     # (39, 49, 51, 54, 73, 74: the X2D's names for them, as Matt read them on its screen)
+          74: "Heated bed foreign object detection"}     # (29, 39, 49, 51, 54, 73, 74: the X2D's names for them, as Matt read them on its screen)
 
 
 # Bambu's speed modes (spd_lvl) and the speed each one runs at, as a percentage of the Standard speed the slicer's times are for;
@@ -2335,6 +2336,10 @@ REC_RETRY_S = 600.0                  # a printer's feed that gave up is tried ag
 REC_META_EVERY = 60.0                # how often an open recording's facts are written down
 REC_MIN_ROWS = 30                    # fewer reports than this (the tab not counted) teach nothing
 REC_LOG = os.path.join(REC_DIR, "log.json")
+# the last few prints of each printer, kept after they were learned from: the recording and the G-code (compressed), so that a change to the
+# timing can be checked against real prints (tools/replay_kept.js) rather than one. Not used by the plugin itself.
+REC_KEPT_DIR = os.path.join(PLUGIN_DIR, ".recordings_kept")
+REC_KEPT_N = 6
 BG_FIRST_S = 8.0                     # after OrcaSlicer starts, before the printers' feeds start
 BG_EVERY_S = 60.0                    # how often the recorders are checked against the settings (and a feed that gave up is tried again)
 _REC_ACTIVE = ("running", "paused", "prepare")
@@ -2458,6 +2463,56 @@ def rec_remove(meta):
                 os.remove(path)
         except OSError:
             pass
+
+
+def rec_keep(meta, folder=REC_KEPT_DIR, keep=REC_KEPT_N):
+    """Keep a finished print's recording and its G-code (gzipped) in folder/<printer>/, the newest `keep` of each printer. False when its
+    G-code is not saved (nothing is kept then: the reports alone cannot be replayed)."""
+    cid = _clean_cid(meta.get("cid") or "")
+    cap = next((m for m in list_captures() if _clean_cid(m.get("id")) == cid), None) if cid else None
+    src, rec = (cap or {}).get("path") or "", meta.get("path") or ""
+    if not cid or not os.path.isfile(src) or not os.path.isfile(rec):
+        return False
+    pid = re.sub(r"[^0-9A-Za-z_-]", "", str(meta.get("printer") or "p1"))[:12] or "p1"
+    sub = os.path.join(folder, pid)
+    os.makedirs(sub, exist_ok=True)
+    base = os.path.join(sub, re.sub(r"[^0-9A-Za-z_-]", "", str(meta.get("id") or "")) or str(int(time.time() * 1000)))
+    shutil.copyfile(rec, base + ".rec")
+    with open(src, "rb") as fin, gzip.open(base + ".gcode.gz.part", "wb", compresslevel=5) as fout:
+        shutil.copyfileobj(fin, fout, 1 << 20)
+    os.replace(base + ".gcode.gz.part", base + ".gcode.gz")
+    facts = {k: meta.get(k) for k in ("id", "printer", "name", "job", "file", "total", "start", "end", "cid")}     # (no address, serial or access code)
+    facts.update(layers=cap.get("layers"), slice=os.path.basename(str(cap.get("name") or "")), kept=time.time())
+    with open(base + ".json", "w", encoding="utf-8") as handle:
+        json.dump(facts, handle)
+    kept = []
+    for name in os.listdir(sub):
+        if name.endswith(".json"):
+            try:
+                with open(os.path.join(sub, name), "r", encoding="utf-8") as handle:
+                    kept.append((float(json.load(handle).get("start") or 0), os.path.join(sub, name[:-5])))
+            except (OSError, ValueError, AttributeError):
+                kept.append((0.0, os.path.join(sub, name[:-5])))
+    for _, old in sorted(kept)[:max(0, len(kept) - keep)]:
+        for ext in (".json", ".rec", ".gcode.gz"):
+            try:
+                os.remove(old + ext)
+            except OSError:
+                pass
+    return True
+
+
+def rec_kept(folder=REC_KEPT_DIR):
+    """How many prints are kept for each printer: {printer: n}."""
+    out = {}
+    try:
+        for pid in sorted(os.listdir(folder)):
+            sub = os.path.join(folder, pid)
+            if os.path.isdir(sub):
+                out[pid] = sum(1 for n in os.listdir(sub) if n.endswith(".json"))
+    except OSError:
+        pass
+    return out
 
 
 def prune_recordings(folder=REC_DIR, keep=REC_KEEP):
@@ -5292,6 +5347,11 @@ class PlaybackPage(orca.pages.PagesPluginCapabilityBase):
         return any(total in _layer_counts(m) for m in made)
 
     def rec_finish(self, meta, what, why="", rows=0):
+        if what == "learned" or why == "learned live in the tab":     # (a print that taught something: kept to check the timing against)
+            try:
+                rec_keep(meta)
+            except (OSError, ValueError, EOFError):
+                pass
         rec_remove(meta)
         rec_log({"t": time.time(), "printer": meta.get("printer"), "job": str(meta.get("job") or "")[:80], "start": meta.get("start"),
                  "what": what, "why": str(why or "")[:160], "rows": int(rows or 0)})
@@ -5329,6 +5389,8 @@ class PlaybackPage(orca.pages.PagesPluginCapabilityBase):
         out.extend("  " + rec.describe() for rec in recs)
         try:
             waiting = [m for m in list_recordings() if m.get("end")]
+            kept = rec_kept()
+            out.append("  prints kept to check the timing against: " + (", ".join(f"{p} {n}" for p, n in kept.items()) if kept else "none"))
             out.append(f"  recordings waiting for the tab: {len(waiting)}" + (", ".join(f" {m.get('printer')} \"{str(m.get('job') or '')[:40]}\"" for m in waiting[-4:]) if waiting else ""))
             for e in rec_log_read()[-6:]:
                 out.append(f"  {time.strftime('%m-%d %H:%M', time.localtime(float(e.get('t') or 0)))} {e.get('printer')} \"{e.get('job', '')}\": {e.get('what')}"

@@ -16,7 +16,7 @@ random.seed(5)
 def rows(key, n, fac=1.0, kind=None):
     out = []
     for _ in range(n):
-        x = [0.0] * 13
+        x = [0.0] * 15                       # (the learned timing's terms since build 89: 13 before)
         for k in range(6): x[k] = random.uniform(1, 20)
         x[8] = 1.0
         y = 1.2 * sum(x[:6]) / fac + 0.6
@@ -57,7 +57,7 @@ with sync_playwright() as p:
     assert ev("()=>PlaybackApp.live.trk.tm.rows.length") == 0, 'the collected stretches were taken'
     s = saved(); assert len(s) > n_saves, ('saved with the preferences', len(s), n_saves)
     tm = s[-1]['timeModel']; e = tm['models'][key]
-    assert e['prints'] == 1 and e['rows'] >= 60 and e['n'] >= 40 and len(e['A']) == 169 and len(e['b']) == 13, ('what was kept', {k: e[k] for k in ('prints', 'rows', 'n')})
+    assert e['prints'] == 1 and e['rows'] >= 60 and e['n'] >= 40 and len(e['A']) == 225 and len(e['b']) == 15, ('what was kept', {k: e[k] for k in ('prints', 'rows', 'n')})
     on, chk, note, dis = fingers()
     assert 'Nothing learned' not in note and '1 print' in note and not dis, ('the options show it', note, dis)
     print('a print ended: ', e['rows'], 'stretches folded in, saved;', note.split('\n')[0][:110])

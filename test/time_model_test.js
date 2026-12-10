@@ -110,15 +110,15 @@ console.log('timing a job with a model: ok');
   // it survives being stored as text, and a damaged store is ignored
   const back = JSON.parse(JSON.stringify(store)), m2 = C.tmTheta(back, 'p|2'); for (let i = 0; i < C.TM_D; i++) near(m2.theta[i], m.theta[i], 1e-6, 'stored and read back ' + i);
   const dmg = JSON.parse(JSON.stringify(store)); dmg.models['p|2'].A.length = 5; assert.strictEqual(C.tmTheta(dmg, 'p|2'), null, 'a damaged entry is not used');
-  dmg.models['p|2'].A = new Array(169).fill('x'); dmg.models['p|2'].b = new Array(13).fill(null); const worst = C.tmTheta(dmg, 'p|2');
+  dmg.models['p|2'].A = new Array(C.TM_D * C.TM_D).fill('x'); dmg.models['p|2'].b = new Array(C.TM_D).fill(null); const worst = C.tmTheta(dmg, 'p|2');
   assert.ok(worst === null || worst.theta.every(Number.isFinite), 'nor does it make the model non-numbers');
   // bad rows are skipped
-  const junk = C.tmStore(); C.tmFold(junk, [{ x: [1], y: 5, s2: 1, key: 'p|2', f: 1 }, { x: new Array(13).fill(1), y: -3, s2: 1, key: 'p|2', f: 1 }, { x: new Array(13).fill(1), y: 5, s2: 0, key: 'p|2', f: 1 }, null], 1);
+  const junk = C.tmStore(); C.tmFold(junk, [{ x: [1], y: 5, s2: 1, key: 'p|2', f: 1 }, { x: new Array(C.TM_D).fill(1), y: -3, s2: 1, key: 'p|2', f: 1 }, { x: new Array(C.TM_D).fill(1), y: 5, s2: 0, key: 'p|2', f: 1 }, null], 1);
   assert.deepStrictEqual(Object.keys(junk.models), [], 'rows that are not rows teach nothing');
   // the fixed costs: episodes of the start and of the changes teach them
   const eps = []; for (let i = 0; i < 12; i++) {
-    const a = new Array(13).fill(0); a[11] = 1; a[12] = 55 + rnd() * 4; eps.push({ kind: 'start', x: a, y: M.TRUTH[11] + M.TRUTH[12] * a[12] + (rnd() - 0.5) * 6, s2: 4.5 + 64, key: 'p|2', f: 1 });
-    const c = new Array(13).fill(0); c[9] = 1; c[10] = 74; eps.push({ kind: 'change', x: c, y: M.TRUTH[9] + M.TRUTH[10] * 74 + (rnd() - 0.5) * 4, s2: 4.5 + 0.0009 * 100 * 100, key: 'p|2', f: 1 });
+    const a = new Array(C.TM_D).fill(0); a[11] = 1; a[12] = 55 + rnd() * 4; eps.push({ kind: 'start', x: a, y: M.TRUTH[11] + M.TRUTH[12] * a[12] + (rnd() - 0.5) * 6, s2: 4.5 + 64, key: 'p|2', f: 1 });
+    const c = new Array(C.TM_D).fill(0); c[9] = 1; c[10] = 74; eps.push({ kind: 'change', x: c, y: M.TRUTH[9] + M.TRUTH[10] * 74 + (rnd() - 0.5) * 4, s2: 4.5 + 0.0009 * 100 * 100, key: 'p|2', f: 1 });
   }
   C.tmFold(store, eps, 2); const m3 = C.tmTheta(store, 'p|2');
   const startErr = Math.abs((m3.theta[11] + m3.theta[12] * 57) - (M.TRUTH[11] + M.TRUTH[12] * 57)), chgErr = Math.abs((m3.theta[9] + m3.theta[10] * 74) - (M.TRUTH[9] + M.TRUTH[10] * 74));

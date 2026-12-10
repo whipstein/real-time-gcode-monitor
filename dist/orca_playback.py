@@ -108,6 +108,7 @@ entered (OrcaSlicer asks first). No processes started.
 import base64
 import ftplib
 import glob
+import gzip
 import hashlib
 import html
 import itertools
@@ -2218,7 +2219,7 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
   const LINE_END_LINES = 400, LEAD_MAD_S = 3;                                  // the closing lines of a file (Bambu's is about 130); how much the lead may scatter
   const LEAD_KEEP = 9, LEAD_MIN_S = -4, LEAD_MAX_S = 8, LEAD_LOOSE_S = 10;     // the lead of the line number over the layer and percent, measured at each of their changes
   function liveTracker() {
-    return { k: 1, slow: 1, anchors: [], lastLo: null, winWall: 0, lastWall: 0, cadence: 1.5, speed: 0, reports: 0, anchorsMade: 0, event: { seq: 0, w: 0, p: 0 },
+    return { k: 1, slow: 1, anchors: [], lastLo: null, winWall: 0, lastWall: 0, startWall: 0, cadence: 1.5, speed: 0, reports: 0, anchorsMade: 0, event: { seq: 0, w: 0, p: 0 },
              line: { seen: false, n: -1, p: 0, wall: 0, changedWall: 0, anchorWall: -1e9, good: 0, bad: 0, trusted: false, used: 0, lead: 0, offs: [], consistent: true, why: '' }, tm: tmFresh() };
   }
   /* the plan time the printer is probably at when it says it is on a G-code line: halfway through the move that line makes (the
@@ -2263,6 +2264,8 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
     trk.lastWall = wallS; trk.reports++;
     const age = trackAge(trk), ln = trk.line, tm = trk.tm || (trk.tm = tmFresh());
     tmWatch(trk, job, st, wallS, gap, steady);                            // the printer's start and its filament changes, as the learned timing sees them
+    const startWall = trk.startWall;                                      // when the printer was last seen in its start G-code (0: not just now)
+    trk.startWall = st && (st.state === 'running' || st.state === 'prepare') && !(st.layer >= 1) ? wallS : 0;
     // reports stopped for a while (the tab was away, the link dropped): the window may have moved on long ago, so its start is not a crossing seen just now. It would
     // be an anchor and an error reading that are wrong by however long ago the printer really crossed, and it spoils the pace for the next minutes
     if (gap > TRACK_GAP_S) { trk.anchors = []; trk.lastLo = null; tm.prevA = null; }
@@ -2281,8 +2284,17 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
         if (ok) { ln.good++; ln.bad = 0; } else { ln.bad++; ln.good = 0; ln.why = 'line ' + lineNow + ' is at ' + p.toFixed(0) + ' s, layer ' + st.layer + ' is ' + tw.lo.toFixed(0) + '-' + tw.hi.toFixed(0) + ' s'; }
       }
     } else if (!lineNow) { ln.trusted = false; ln.good = 0; }
-    // where the window starts, and when the printer got there
-    if (trk.lastLo === null) { trk.winWall = wallS; trk.lastLo = win.lo; }
+    // where the window starts, and when the printer got there. Out of the start G-code into layer 1 in one report (the X2D says "layer 1" and
+    // "printing" together) is a crossing too, when the report before was in the start: layer 1 began just now. It is an anchor and the start
+    // of a timed stretch (the first minutes of layer 1 were never learned without it), but not an error reading: how far the clock was off
+    // there is how far the start was, not the printing
+    if (trk.lastLo === null) {
+      trk.winWall = wallS; trk.lastLo = win.lo;
+      if (steady && st.layer >= 1 && startWall > 0 && wallS - startWall <= TRACK_GAP_S) {
+        trk.anchors.push({ w: wallS - age, p: win.lo, line: false }); trk.anchorsMade++;
+        tmRow(trk, job, st, win.lo, wallS - age);
+      }
+    }
     else if (Math.abs(win.lo - trk.lastLo) > 1e-6) {
       if (steady) {
         trk.anchors.push({ w: wallS - age, p: win.lo, line: false }); trk.anchorsMade++;
@@ -2399,11 +2411,16 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
          real seconds = sum over the kinds of line of c[kind] x plan seconds of that kind
                         + (layer change) x layers + (change: fixed) x changes + (change: motion) x plan seconds of changes
                         + (start: fixed) + (start: motion) x plan seconds of the start G-code
+                        + (first layer: fixed), once, as layer 1 begins + (first layer: extra) x plan seconds of layer 1
+     (the first layer's two are on top of the rest: 0 when the first layer goes as the others do. Matt's X2D was 17 s behind early in layer 1
+     and caught up by its end; a model with no idea of the first layer could not learn that)
      Applied to a job, it gives each move its own predicted real duration (applyLearned): the whole timeline, and so the Live windows,
      the clock and the time shown, are then in predicted real time. Nothing learned and nothing applied reproduces the plan exactly. */
   const TM_CATS = ['Walls', 'Infill', 'Surfaces', 'Supports', 'Tower and purge', 'Other', 'Travel', 'Waits'];
-  const TM_NAMES = TM_CATS.concat(['Layer change (s)', 'Filament change, fixed (s)', 'Filament change, motion', 'Start, fixed (s)', 'Start, motion']);
-  const TM_D = TM_NAMES.length, TM_WAIT = 7, TM_LAYER = 8, TM_CHG_A = 9, TM_CHG_B = 10, TM_ST_A = 11, TM_ST_B = 12;
+  const TM_NAMES = TM_CATS.concat(['Layer change (s)', 'Filament change, fixed (s)', 'Filament change, motion', 'Start, fixed (s)', 'Start, motion', 'First layer, fixed (s)', 'First layer, extra']);
+  const TM_D = TM_NAMES.length, TM_WAIT = 7, TM_LAYER = 8, TM_CHG_A = 9, TM_CHG_B = 10, TM_ST_A = 11, TM_ST_B = 12, TM_L1_A = 13, TM_L1_B = 14;
+  const TM_FIXED = [TM_LAYER, TM_CHG_A, TM_ST_A, TM_L1_A];          // counted in seconds, not as a multiple of the plan
+  const TM_D_OLD = 13;                                               // a model learned before the first layer had its own two (build 89 and earlier)
   const TM_FEAT_CAT = (() => {
     const by = { 'inner wall': 0, 'outer wall': 0, 'overhang wall': 0, 'gap infill': 0, 'sparse infill': 1, 'internal solid infill': 1, 'top surface': 2, 'bottom surface': 2,
                  'bridge': 2, 'ironing': 2, 'support': 3, 'support interface': 3, 'support transition': 3, 'prime tower': 4, 'flush / purge': 4,
@@ -2412,7 +2429,7 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
     for (const name in by) if (name in FEAT_INDEX) out[FEAT_INDEX[name]] = by[name];
     return out;
   })();
-  const TM_PRIOR_STD = [0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 3, 30, 0.3, 60, 0.3];      // how far each coefficient is expected to be from the plan (relative for the first eight and the motion ones)
+  const TM_PRIOR_STD = [0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 3, 30, 0.3, 60, 0.3, 20, 0.15];      // how far each coefficient is expected to be from the plan (relative for the first eight and the motion ones)
   const TM_MIN_N = 40;                          // rows (a good print has hundreds) before a model is used
   const TM_ROW_MIN_S = 4, TM_ROW_MAX_S = 900, TM_ROWS_MAX = 5000;
   const TM_FORGET = 1;                          // how much of what was learned is kept at the next print: all of it (the model grows with every print until "Forget what was learned")
@@ -2438,7 +2455,12 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
       else if (reg[k] === -2) Bs += base[k];
       else B[reg[k]] += base[k];
     }
-    job._tm = { moves: n, cat: cat, reg: reg, S: S, B: B, Bs: Bs, startEnd: startEnd };
+    // the first layer: its first move that takes time (where its fixed cost goes) and its index in job.layers
+    let l1 = -1;                                                       // (the first move of layer 1 that takes time: the first may be a retraction of none)
+    for (let k = startEnd; k < n && l1 < 0; k++) if (base[k] > 0 && cat[k] >= 0 && reg[k] === -1) l1 = k;
+    const l1Layer = startEnd < n ? job.layer[startEnd] : -1;
+    if (l1 >= 0 && job.layer[l1] !== l1Layer) l1 = -1;
+    job._tm = { moves: n, cat: cat, reg: reg, S: S, B: B, Bs: Bs, startEnd: startEnd, l1: l1, l1Layer: l1Layer };
     return job._tm;
   }
   /* a place in the plan as a move and how far into it (0..1) */
@@ -2456,14 +2478,17 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
       const part = base[k] * Math.max(0, (k === b.k ? b.f : 1) - (k === a.k ? a.f : 0));
       if (!(part > 0) || T.cat[k] < 0) continue;
       const g = T.reg[k];
-      if (g === -1) { x[T.cat[k]] += part; const S = T.S[job.layer[k]]; if (S > 0) x[TM_LAYER] += part / S; }
+      if (g === -1) {
+        x[T.cat[k]] += part; const S = T.S[job.layer[k]]; if (S > 0) x[TM_LAYER] += part / S;
+        if (job.layer[k] === T.l1Layer) { x[TM_L1_B] += part; if (k === T.l1 && (k !== a.k || a.f === 0)) x[TM_L1_A] += 1; }      // (the fixed cost is at the very start of layer 1)
+      }
       else if (g === -2) { x[TM_ST_B] += part; if (T.Bs > 0) x[TM_ST_A] += part / T.Bs; }
       else { x[TM_CHG_B] += part; if (T.B[g] > 0) x[TM_CHG_A] += part / T.B[g]; }
     }
     return x;
   }
   /* the plan seconds a row stands for (not the fixed costs, which are counts) */
-  function tmSpanPlan(x) { let s = 0; for (let i = 0; i < TM_D; i++) if (i !== TM_LAYER && i !== TM_CHG_A && i !== TM_ST_A) s += x[i]; return s; }
+  function tmSpanPlan(x) { let s = 0; for (let i = 0; i < TM_D; i++) if (!TM_FIXED.includes(i) && i !== TM_L1_B) s += x[i]; return s; }      // (layer 1's extra counts seconds already counted by their kind)
 
   /* the plan, as a model: what the coefficients are when nothing has been learned. f is the speed the model is for (the printer's speed mode as a
      multiple of the Standard speed the plan is timed at): lines go at f times the plan's pace, waits, changes and the start do not */
@@ -2474,12 +2499,22 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
     th[TM_WAIT] = 1; th[TM_CHG_B] = 1; th[TM_ST_B] = 1;
     return th;
   }
-  function tmPriorStd(f) { f = f > 0 ? f : 1; return TM_PRIOR_STD.map((s, i) => (i < 7 ? s / f : s)); }
+  function tmPriorStd(f) { f = f > 0 ? f : 1; return TM_PRIOR_STD.map((s, i) => (i < 7 || i === TM_L1_B ? s / f : s)); }
   const tmLevel = (st) => (st && st.speed_level > 0 ? st.speed_level : ({ 50: 1, 100: 2, 124: 3, 166: 4 })[Math.round((st && st.speed_pct) || 100)] || 2);
   const tmFactor = (st) => (st && st.speed_pct > 0 ? st.speed_pct / 100 : 1);
   const tmKey = (job, st) => (job.aligned ? 'a' : 'p') + '|' + tmLevel(st);
 
   function tmStore() { return { v: 1, models: {} }; }
+  /* an entry learned before the first layer had its terms: what it learned is kept, and the new terms start from nothing (the rows it was
+     learned from were not told which seconds were layer 1's, so they say nothing about them). Done in place; anything else is left as it is */
+  function tmUpgrade(e) {
+    if (!e || !Array.isArray(e.A) || !Array.isArray(e.b) || e.A.length !== TM_D_OLD * TM_D_OLD || e.b.length !== TM_D_OLD) return e;
+    const A = new Array(TM_D * TM_D).fill(0);
+    for (let i = 0; i < TM_D_OLD; i++) for (let j = 0; j < TM_D_OLD; j++) A[i * TM_D + j] = e.A[i * TM_D_OLD + j];
+    e.A = A; e.b = e.b.concat(new Array(TM_D - TM_D_OLD).fill(0));
+    return e;
+  }
+  function tmUpgradeStore(store) { if (store && store.models && typeof store.models === 'object') for (const k of Object.keys(store.models)) tmUpgrade(store.models[k]); return store; }
   function tmEntry(f) { return { f: f, n: 0, prints: 0, rows: 0, A: new Array(TM_D * TM_D).fill(0), b: new Array(TM_D).fill(0), e0: null, e1: null, sy: 0, s0: 0, s1: 0, pid: '', at: 0, eps: { change: 0, start: 0 } }; }
   /* the coefficients of an entry: the plan's, pulled toward what the rows say (ridge regression), kept inside what can be believed */
   function tmSolve(entry, prior) {
@@ -2503,13 +2538,15 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
       if (!Number.isFinite(th[i])) return th0;
       if (i === TM_LAYER) th[i] = Math.max(-1, Math.min(12, th[i]));
       else if (i === TM_CHG_A || i === TM_ST_A) th[i] = Math.max(-60, Math.min(600, th[i]));
+      else if (i === TM_L1_A) th[i] = Math.max(-120, Math.min(300, th[i]));
+      else if (i === TM_L1_B) th[i] = Math.max(-0.5, Math.min(1, th[i]));
       else th[i] = Math.max(th0[i] * 0.3, Math.min(th0[i] * 3, th[i]));
     }
     return th;
   }
   /* the model to use for a key, or null when it has not seen enough */
   function tmTheta(store, key) {
-    const e = store && store.models && store.models[key];
+    const e = tmUpgrade(store && store.models && store.models[key]);
     if (!e || !(e.n >= TM_MIN_N) || !Array.isArray(e.A) || e.A.length !== TM_D * TM_D || !Array.isArray(e.b) || e.b.length !== TM_D) return null;
     return { key: key, theta: tmSolve(e), f: e.f > 0 ? e.f : 1, n: e.n, prints: e.prints, entry: e };
   }
@@ -2521,6 +2558,7 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
   function tmTransfer(theta, fFrom, fTo) {
     const th = theta.slice(), r = (fFrom > 0 ? fFrom : 1) / (fTo > 0 ? fTo : 1);
     for (let i = 0; i < 7; i++) th[i] = theta[i] * r;
+    th[TM_L1_B] = theta[TM_L1_B] * r;
     return th;
   }
   /* the model for a mode (base 'a' or 'p', lvl 1..4; f its speed as reported, when known): its own; or what another mode taught moved to this one's
@@ -2538,7 +2576,7 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
       return Object.assign({}, own, { theta: tmSolve(own.entry, tmTransfer(donor.theta, donor.f, own.f)), from: '' });
     }
     if (!donor) return null;
-    const e = store.models[key], ok = !!e && Array.isArray(e.A) && e.A.length === TM_D * TM_D && Array.isArray(e.b) && e.b.length === TM_D && e.f > 0;
+    const e = tmUpgrade(store.models[key]), ok = !!e && Array.isArray(e.A) && e.A.length === TM_D * TM_D && Array.isArray(e.b) && e.b.length === TM_D && e.f > 0;
     const fL = ok ? e.f : f > 0 ? f : TM_LEVEL_F[lvl] || 1, prior = tmTransfer(donor.theta, donor.f, fL);
     return { key: key, theta: ok ? tmSolve(e, prior) : prior, f: fL, n: ok ? e.n : 0, prints: donor.prints, entry: ok ? e : null, from: donor.key };
   }
@@ -2553,7 +2591,7 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
     }
     for (const key in by) {
       const rs = by[key];
-      let e = store.models[key];
+      let e = tmUpgrade(store.models[key]);
       if (!e || e.f !== rs[0].f || !Array.isArray(e.A) || e.A.length !== TM_D * TM_D) e = store.models[key] = tmEntry(rs[0].f);
       const before = tmSolve(e), th0 = tmPrior(e.f);
       if (!(e.sy >= 0) || !(e.s0 >= 0) || !(e.s1 >= 0)) { e.sy = 0; e.s0 = 0; e.s1 = 0; }       // the error sums: an entry from before them starts them now
@@ -2607,10 +2645,14 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
       let r = 0;
       if (b > 0 && T.cat[k] >= 0) {
         const g = T.reg[k];
-        if (g === -1) { const S = T.S[job.layer[k]]; r = b * th[T.cat[k]] + (S > 0 ? th[TM_LAYER] * b / S : 0); }
+        if (g === -1) {
+          const S = T.S[job.layer[k]]; r = b * th[T.cat[k]] + (S > 0 ? th[TM_LAYER] * b / S : 0);
+          if (job.layer[k] === T.l1Layer) r += b * th[TM_L1_B] + (k === T.l1 ? th[TM_L1_A] : 0);
+        }
         else if (g === -2) r = T.Bs > 0 ? b * (th[TM_ST_A] + th[TM_ST_B] * T.Bs) / T.Bs : b * th[TM_ST_B];
         else r = T.B[g] > 0 ? b * (th[TM_CHG_A] + th[TM_CHG_B] * T.B[g]) / T.B[g] : b * th[TM_CHG_B];
         r = Math.max(r, b * 0.05);
+        if (k === T.l1 && g === -1) r = Math.max(r, b * 0.05 + th[TM_L1_A]);         // (a delay at the start of layer 1 is not shortened with the move)
       }
       t0[k] = t; dur[k] = r; t += r;
     }
@@ -3147,7 +3189,7 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
     return { positions: positions, normals: normals, count: nt };
   }
 
-  const api = { TM_CATS, TM_NAMES, TM_D, TM_MIN_N, tmPrep, tmPos, tmSpan, tmSpanPlan, tmPrior, tmLevel, tmFactor, tmKey, tmStore, tmEntry, tmSolve, tmTheta, tmModelFor, tmTransfer, TM_LEVEL_F, tmFold, applyLearned, keepPlace, tmFresh, tmDiag, tmChangeCandidates, tmWhichChange, tmPickChange,
+  const api = { TM_CATS, TM_NAMES, TM_D, TM_D_OLD, TM_FIXED, TM_L1_A, TM_L1_B, tmUpgrade, tmUpgradeStore, TM_MIN_N, tmPrep, tmPos, tmSpan, tmSpanPlan, tmPrior, tmLevel, tmFactor, tmKey, tmStore, tmEntry, tmSolve, tmTheta, tmModelFor, tmTransfer, TM_LEVEL_F, tmFold, applyLearned, keepPlace, tmFresh, tmDiag, tmChangeCandidates, tmWhichChange, tmPickChange,
                 CHANGE_PHASES, changeAt, parseGcode, planJob, computeBeads, applyTiming, moveAt, stateIn, FEATURES, featureId, parseDuration,
                 FL_EXTRUDE, FL_TRAVEL, FL_EONLY, FL_DWELL, FL_ARC, FL_STOP, FL_SKIP, FLAG_INFO, flagLabel,
                 SUPPORT_FEATURES, featureSegments, layerCount, layerWindow, percentWindow, printEnd, liveWindow, liveAdvance, liveNotices, liveSpeed, liveTracker, liveObserve, liveRebase, liveClock, liveCoast, lineTime, trackInfo, clockAt, replayError, liveErrors, fnvHash, jobFingerprint, liveAlarm, REC_FIELDS, recReports, replayRecording, learnFromRecording, bedSlides, CAM_VIEW, CAM_REF_Y, camViewCfg, camViewApplies, camViewPose, camViewFov, shellSegments, frameSegments, SHELL_FEATURES, shellBounds, shellClusters, targetAlternatives, featureStats, meshCorners, navMode, dragMap, wheelZoomFactor, DRAG_DEFAULTS };
@@ -5647,7 +5689,7 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
       for (const k of Object.keys(st.models).sort()) {
         const e = st.models[k], m = C.tmTheta(st, k);
         L.push('  ' + k + ': ' + e.prints + ' prints, ' + e.rows + ' stretches, ' + (e.eps.start || 0) + ' starts, ' + (e.eps.change || 0) + ' changes, weight ' + e.n.toFixed(0) + (e.e0 != null ? ', over the recent prints: plan ' + (e.e0 * 100).toFixed(1) + '% off, model ' + (e.e1 * 100).toFixed(1) + '%' : '') +
-               (m ? '; ' + C.TM_NAMES.map((nm, i) => nm + ' ' + (m.theta[i] < 20 && i !== 8 && i !== 9 && i !== 11 ? '\u00d7' : '') + m.theta[i].toFixed(3)).join(', ') : '; not enough yet'));
+               (m ? '; ' + C.TM_NAMES.map((nm, i) => nm + ' ' + (i === C.TM_L1_B ? (m.theta[i] >= 0 ? '+' : '') : m.theta[i] < 20 && !C.TM_FIXED.includes(i) ? '\u00d7' : '') + m.theta[i].toFixed(3)).join(', ') : '; not enough yet'));
       }
       const tm = live.trk && live.trk.tm; if (tm && (tm.rows.length || tm.eps.length)) L.push('  not yet folded in: ' + tm.rows.length + ' stretches, ' + tm.eps.length + ' start/change timings');
       const dg = tm && tm.diag;
@@ -6181,6 +6223,7 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
     if (!t || typeof t !== 'object' || !t.models || typeof t.models !== 'object') prefs.timeModel = C.tmStore();
     const m = prefs.timeModel.models;
     for (const k of Object.keys(m)) if (k.indexOf(':') < 0) { if (!m['p1:' + k]) m['p1:' + k] = m[k]; delete m[k]; }      // learned before there could be several printers: the first one's
+    C.tmUpgradeStore(prefs.timeModel);                       // learned before the first layer had its own terms (build 89): kept, with those two added
     return prefs.timeModel;
   }
   /* the printer Live and the camera use (the plugin keeps the list; 'p1' when none is saved, or outside OrcaSlicer). Each learns its own timing:
@@ -21073,9 +21116,9 @@ STAGES = {1: "Auto bed leveling", 2: "Heating the bed", 3: "Sweeping the XY mech
           10: "Inspecting the first layer", 11: "Identifying the build plate", 12: "Calibrating micro lidar",
           13: "Homing the toolhead", 14: "Cleaning the nozzle tip", 15: "Checking the nozzle temperature",
           16: "Paused by the user", 17: "The front cover fell", 18: "Calibrating the lidar", 19: "Calibrating extrusion flow",
-          20: "Paused: nozzle temperature fault", 21: "Paused: bed temperature fault", 22: "Unloading filament", 24: "Loading filament",
+          20: "Paused: nozzle temperature fault", 21: "Paused: bed temperature fault", 22: "Unloading filament", 24: "Loading filament", 29: "Cooling the chamber",
           39: "Nozzle offset calibration", 49: "Heating the chamber", 51: "Printing calibration lines", 54: "Waiting for the heatbed temperature", 73: "Build plate alignment detection",
-          74: "Heated bed foreign object detection"}     # (39, 49, 51, 54, 73, 74: the X2D's names for them, as Matt read them on its screen)
+          74: "Heated bed foreign object detection"}     # (29, 39, 49, 51, 54, 73, 74: the X2D's names for them, as Matt read them on its screen)
 
 
 # Bambu's speed modes (spd_lvl) and the speed each one runs at, as a percentage of the Standard speed the slicer's times are for;
@@ -21560,6 +21603,10 @@ REC_RETRY_S = 600.0                  # a printer's feed that gave up is tried ag
 REC_META_EVERY = 60.0                # how often an open recording's facts are written down
 REC_MIN_ROWS = 30                    # fewer reports than this (the tab not counted) teach nothing
 REC_LOG = os.path.join(REC_DIR, "log.json")
+# the last few prints of each printer, kept after they were learned from: the recording and the G-code (compressed), so that a change to the
+# timing can be checked against real prints (tools/replay_kept.js) rather than one. Not used by the plugin itself.
+REC_KEPT_DIR = os.path.join(PLUGIN_DIR, ".recordings_kept")
+REC_KEPT_N = 6
 BG_FIRST_S = 8.0                     # after OrcaSlicer starts, before the printers' feeds start
 BG_EVERY_S = 60.0                    # how often the recorders are checked against the settings (and a feed that gave up is tried again)
 _REC_ACTIVE = ("running", "paused", "prepare")
@@ -21683,6 +21730,56 @@ def rec_remove(meta):
                 os.remove(path)
         except OSError:
             pass
+
+
+def rec_keep(meta, folder=REC_KEPT_DIR, keep=REC_KEPT_N):
+    """Keep a finished print's recording and its G-code (gzipped) in folder/<printer>/, the newest `keep` of each printer. False when its
+    G-code is not saved (nothing is kept then: the reports alone cannot be replayed)."""
+    cid = _clean_cid(meta.get("cid") or "")
+    cap = next((m for m in list_captures() if _clean_cid(m.get("id")) == cid), None) if cid else None
+    src, rec = (cap or {}).get("path") or "", meta.get("path") or ""
+    if not cid or not os.path.isfile(src) or not os.path.isfile(rec):
+        return False
+    pid = re.sub(r"[^0-9A-Za-z_-]", "", str(meta.get("printer") or "p1"))[:12] or "p1"
+    sub = os.path.join(folder, pid)
+    os.makedirs(sub, exist_ok=True)
+    base = os.path.join(sub, re.sub(r"[^0-9A-Za-z_-]", "", str(meta.get("id") or "")) or str(int(time.time() * 1000)))
+    shutil.copyfile(rec, base + ".rec")
+    with open(src, "rb") as fin, gzip.open(base + ".gcode.gz.part", "wb", compresslevel=5) as fout:
+        shutil.copyfileobj(fin, fout, 1 << 20)
+    os.replace(base + ".gcode.gz.part", base + ".gcode.gz")
+    facts = {k: meta.get(k) for k in ("id", "printer", "name", "job", "file", "total", "start", "end", "cid")}     # (no address, serial or access code)
+    facts.update(layers=cap.get("layers"), slice=os.path.basename(str(cap.get("name") or "")), kept=time.time())
+    with open(base + ".json", "w", encoding="utf-8") as handle:
+        json.dump(facts, handle)
+    kept = []
+    for name in os.listdir(sub):
+        if name.endswith(".json"):
+            try:
+                with open(os.path.join(sub, name), "r", encoding="utf-8") as handle:
+                    kept.append((float(json.load(handle).get("start") or 0), os.path.join(sub, name[:-5])))
+            except (OSError, ValueError, AttributeError):
+                kept.append((0.0, os.path.join(sub, name[:-5])))
+    for _, old in sorted(kept)[:max(0, len(kept) - keep)]:
+        for ext in (".json", ".rec", ".gcode.gz"):
+            try:
+                os.remove(old + ext)
+            except OSError:
+                pass
+    return True
+
+
+def rec_kept(folder=REC_KEPT_DIR):
+    """How many prints are kept for each printer: {printer: n}."""
+    out = {}
+    try:
+        for pid in sorted(os.listdir(folder)):
+            sub = os.path.join(folder, pid)
+            if os.path.isdir(sub):
+                out[pid] = sum(1 for n in os.listdir(sub) if n.endswith(".json"))
+    except OSError:
+        pass
+    return out
 
 
 def prune_recordings(folder=REC_DIR, keep=REC_KEEP):
@@ -24517,6 +24614,11 @@ class PlaybackPage(orca.pages.PagesPluginCapabilityBase):
         return any(total in _layer_counts(m) for m in made)
 
     def rec_finish(self, meta, what, why="", rows=0):
+        if what == "learned" or why == "learned live in the tab":     # (a print that taught something: kept to check the timing against)
+            try:
+                rec_keep(meta)
+            except (OSError, ValueError, EOFError):
+                pass
         rec_remove(meta)
         rec_log({"t": time.time(), "printer": meta.get("printer"), "job": str(meta.get("job") or "")[:80], "start": meta.get("start"),
                  "what": what, "why": str(why or "")[:160], "rows": int(rows or 0)})
@@ -24554,6 +24656,8 @@ class PlaybackPage(orca.pages.PagesPluginCapabilityBase):
         out.extend("  " + rec.describe() for rec in recs)
         try:
             waiting = [m for m in list_recordings() if m.get("end")]
+            kept = rec_kept()
+            out.append("  prints kept to check the timing against: " + (", ".join(f"{p} {n}" for p, n in kept.items()) if kept else "none"))
             out.append(f"  recordings waiting for the tab: {len(waiting)}" + (", ".join(f" {m.get('printer')} \"{str(m.get('job') or '')[:40]}\"" for m in waiting[-4:]) if waiting else ""))
             for e in rec_log_read()[-6:]:
                 out.append(f"  {time.strftime('%m-%d %H:%M', time.localtime(float(e.get('t') or 0)))} {e.get('printer')} \"{e.get('job', '')}\": {e.get('what')}"

@@ -2490,7 +2490,7 @@
       for (const k of Object.keys(st.models).sort()) {
         const e = st.models[k], m = C.tmTheta(st, k);
         L.push('  ' + k + ': ' + e.prints + ' prints, ' + e.rows + ' stretches, ' + (e.eps.start || 0) + ' starts, ' + (e.eps.change || 0) + ' changes, weight ' + e.n.toFixed(0) + (e.e0 != null ? ', over the recent prints: plan ' + (e.e0 * 100).toFixed(1) + '% off, model ' + (e.e1 * 100).toFixed(1) + '%' : '') +
-               (m ? '; ' + C.TM_NAMES.map((nm, i) => nm + ' ' + (m.theta[i] < 20 && i !== 8 && i !== 9 && i !== 11 ? '\u00d7' : '') + m.theta[i].toFixed(3)).join(', ') : '; not enough yet'));
+               (m ? '; ' + C.TM_NAMES.map((nm, i) => nm + ' ' + (i === C.TM_L1_B ? (m.theta[i] >= 0 ? '+' : '') : m.theta[i] < 20 && !C.TM_FIXED.includes(i) ? '\u00d7' : '') + m.theta[i].toFixed(3)).join(', ') : '; not enough yet'));
       }
       const tm = live.trk && live.trk.tm; if (tm && (tm.rows.length || tm.eps.length)) L.push('  not yet folded in: ' + tm.rows.length + ' stretches, ' + tm.eps.length + ' start/change timings');
       const dg = tm && tm.diag;
@@ -3024,6 +3024,7 @@
     if (!t || typeof t !== 'object' || !t.models || typeof t.models !== 'object') prefs.timeModel = C.tmStore();
     const m = prefs.timeModel.models;
     for (const k of Object.keys(m)) if (k.indexOf(':') < 0) { if (!m['p1:' + k]) m['p1:' + k] = m[k]; delete m[k]; }      // learned before there could be several printers: the first one's
+    C.tmUpgradeStore(prefs.timeModel);                       // learned before the first layer had its own terms (build 89): kept, with those two added
     return prefs.timeModel;
   }
   /* the printer Live and the camera use (the plugin keeps the list; 'p1' when none is saved, or outside OrcaSlicer). Each learns its own timing:

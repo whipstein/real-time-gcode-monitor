@@ -244,6 +244,38 @@ assert 'background learning: on, 2 printer(s)' in act and 'A1 (p1)' in act and '
 assert CODE not in act and '10.0.0.' not in act
 print('handed to the tab one at a time, over the local server; skipped ones said why: ok')
 
+# ---------------------------------------------------------------- 3b. a print learned from is kept, with its G-code, to check the timing against
+import gzip, glob as _glob
+kdir = os.path.join(mod.REC_KEPT_DIR, 'p2')
+kept = sorted(_glob.glob(os.path.join(kdir, '*.json')))
+assert len(kept) == 1, kept
+base = kept[0][:-5]
+assert gzip.open(base + '.gcode.gz').read().decode() == open(cube['path']).read(), 'its G-code, as it printed'
+assert len(open(base + '.rec').read().splitlines()) == ended[0]['rows'], 'its reports'
+facts = json.load(open(base + '.json'))
+assert facts['printer'] == 'p2' and facts['cid'] == mod._clean_cid(cube['id']) and facts['layers'] == cube['layers'], facts
+blob = open(base + '.json').read()
+assert CODE not in blob and '10.0.0.' not in blob and SERIAL not in blob, 'no access code, address or serial'
+assert not os.path.isdir(os.path.join(mod.REC_DIR, 'kept')) and not any(x['printer'] == 'p2' for x in mod.list_recordings()), 'not taken for a recording waiting'
+assert 'prints kept to check the timing against: p2 1' in '\n'.join(page.activity())
+# skipped for having nothing to learn: not kept; learned live in the tab: kept (the tab learned from it)
+def fake(i, **kw):
+    rp = os.path.join(work, 'fake%d.rec' % i); open(rp, 'w').write('[1, "running"]\n')
+    return dict({'id': 'f%d' % i, 'printer': 'p5', 'cid': cube['id'], 'start': 1000.0 + i, 'end': 2000.0 + i, 'path': rp, 'meta_path': rp + '.json'}, **kw)
+page.rec_finish(fake(1), 'skipped', 'too short to learn from')
+assert mod.rec_kept().get('p5', 0) == 0, mod.rec_kept()
+page.rec_finish(fake(2), 'skipped', 'learned live in the tab')
+assert mod.rec_kept().get('p5') == 1
+# the newest few of each printer
+for i in range(3, 3 + mod.REC_KEPT_N + 2):
+    page.rec_finish(fake(i), 'learned')
+ids = sorted(json.load(open(f))['id'] for f in _glob.glob(os.path.join(mod.REC_KEPT_DIR, 'p5', '*.json')))
+assert len(ids) == mod.REC_KEPT_N and 'f2' not in ids and 'f3' not in ids and ('f%d' % (2 + mod.REC_KEPT_N + 2)) in ids, ids
+assert len(_glob.glob(os.path.join(mod.REC_KEPT_DIR, 'p5', '*'))) == 3 * mod.REC_KEPT_N, 'the files of the dropped ones go too'
+# a slice that is gone: nothing kept, nothing broken
+assert mod.rec_keep(fake(99, cid='123')) is False
+print('kept to check the timing against: ok')
+
 # ---------------------------------------------------------------- 4. the option off: nothing records, nothing is connected for it
 prefs = page.prefs(); assert prefs['learnBackground'] is True
 page.dispatch({'cmd': 'save_prefs', 'prefs': dict(prefs, learnBackground=False)})

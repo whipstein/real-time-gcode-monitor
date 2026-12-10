@@ -1125,7 +1125,7 @@
   const LINE_END_LINES = 400, LEAD_MAD_S = 3;                                  // the closing lines of a file (Bambu's is about 130); how much the lead may scatter
   const LEAD_KEEP = 9, LEAD_MIN_S = -4, LEAD_MAX_S = 8, LEAD_LOOSE_S = 10;     // the lead of the line number over the layer and percent, measured at each of their changes
   function liveTracker() {
-    return { k: 1, slow: 1, anchors: [], lastLo: null, winWall: 0, lastWall: 0, cadence: 1.5, speed: 0, reports: 0, anchorsMade: 0, event: { seq: 0, w: 0, p: 0 },
+    return { k: 1, slow: 1, anchors: [], lastLo: null, winWall: 0, lastWall: 0, startWall: 0, cadence: 1.5, speed: 0, reports: 0, anchorsMade: 0, event: { seq: 0, w: 0, p: 0 },
              line: { seen: false, n: -1, p: 0, wall: 0, changedWall: 0, anchorWall: -1e9, good: 0, bad: 0, trusted: false, used: 0, lead: 0, offs: [], consistent: true, why: '' }, tm: tmFresh() };
   }
   /* the plan time the printer is probably at when it says it is on a G-code line: halfway through the move that line makes (the
@@ -1170,6 +1170,8 @@
     trk.lastWall = wallS; trk.reports++;
     const age = trackAge(trk), ln = trk.line, tm = trk.tm || (trk.tm = tmFresh());
     tmWatch(trk, job, st, wallS, gap, steady);                            // the printer's start and its filament changes, as the learned timing sees them
+    const startWall = trk.startWall;                                      // when the printer was last seen in its start G-code (0: not just now)
+    trk.startWall = st && (st.state === 'running' || st.state === 'prepare') && !(st.layer >= 1) ? wallS : 0;
     // reports stopped for a while (the tab was away, the link dropped): the window may have moved on long ago, so its start is not a crossing seen just now. It would
     // be an anchor and an error reading that are wrong by however long ago the printer really crossed, and it spoils the pace for the next minutes
     if (gap > TRACK_GAP_S) { trk.anchors = []; trk.lastLo = null; tm.prevA = null; }
@@ -1188,8 +1190,17 @@
         if (ok) { ln.good++; ln.bad = 0; } else { ln.bad++; ln.good = 0; ln.why = 'line ' + lineNow + ' is at ' + p.toFixed(0) + ' s, layer ' + st.layer + ' is ' + tw.lo.toFixed(0) + '-' + tw.hi.toFixed(0) + ' s'; }
       }
     } else if (!lineNow) { ln.trusted = false; ln.good = 0; }
-    // where the window starts, and when the printer got there
-    if (trk.lastLo === null) { trk.winWall = wallS; trk.lastLo = win.lo; }
+    // where the window starts, and when the printer got there. Out of the start G-code into layer 1 in one report (the X2D says "layer 1" and
+    // "printing" together) is a crossing too, when the report before was in the start: layer 1 began just now. It is an anchor and the start
+    // of a timed stretch (the first minutes of layer 1 were never learned without it), but not an error reading: how far the clock was off
+    // there is how far the start was, not the printing
+    if (trk.lastLo === null) {
+      trk.winWall = wallS; trk.lastLo = win.lo;
+      if (steady && st.layer >= 1 && startWall > 0 && wallS - startWall <= TRACK_GAP_S) {
+        trk.anchors.push({ w: wallS - age, p: win.lo, line: false }); trk.anchorsMade++;
+        tmRow(trk, job, st, win.lo, wallS - age);
+      }
+    }
     else if (Math.abs(win.lo - trk.lastLo) > 1e-6) {
       if (steady) {
         trk.anchors.push({ w: wallS - age, p: win.lo, line: false }); trk.anchorsMade++;
@@ -1306,11 +1317,16 @@
          real seconds = sum over the kinds of line of c[kind] x plan seconds of that kind
                         + (layer change) x layers + (change: fixed) x changes + (change: motion) x plan seconds of changes
                         + (start: fixed) + (start: motion) x plan seconds of the start G-code
+                        + (first layer: fixed), once, as layer 1 begins + (first layer: extra) x plan seconds of layer 1
+     (the first layer's two are on top of the rest: 0 when the first layer goes as the others do. Matt's X2D was 17 s behind early in layer 1
+     and caught up by its end; a model with no idea of the first layer could not learn that)
      Applied to a job, it gives each move its own predicted real duration (applyLearned): the whole timeline, and so the Live windows,
      the clock and the time shown, are then in predicted real time. Nothing learned and nothing applied reproduces the plan exactly. */
   const TM_CATS = ['Walls', 'Infill', 'Surfaces', 'Supports', 'Tower and purge', 'Other', 'Travel', 'Waits'];
-  const TM_NAMES = TM_CATS.concat(['Layer change (s)', 'Filament change, fixed (s)', 'Filament change, motion', 'Start, fixed (s)', 'Start, motion']);
-  const TM_D = TM_NAMES.length, TM_WAIT = 7, TM_LAYER = 8, TM_CHG_A = 9, TM_CHG_B = 10, TM_ST_A = 11, TM_ST_B = 12;
+  const TM_NAMES = TM_CATS.concat(['Layer change (s)', 'Filament change, fixed (s)', 'Filament change, motion', 'Start, fixed (s)', 'Start, motion', 'First layer, fixed (s)', 'First layer, extra']);
+  const TM_D = TM_NAMES.length, TM_WAIT = 7, TM_LAYER = 8, TM_CHG_A = 9, TM_CHG_B = 10, TM_ST_A = 11, TM_ST_B = 12, TM_L1_A = 13, TM_L1_B = 14;
+  const TM_FIXED = [TM_LAYER, TM_CHG_A, TM_ST_A, TM_L1_A];          // counted in seconds, not as a multiple of the plan
+  const TM_D_OLD = 13;                                               // a model learned before the first layer had its own two (build 89 and earlier)
   const TM_FEAT_CAT = (() => {
     const by = { 'inner wall': 0, 'outer wall': 0, 'overhang wall': 0, 'gap infill': 0, 'sparse infill': 1, 'internal solid infill': 1, 'top surface': 2, 'bottom surface': 2,
                  'bridge': 2, 'ironing': 2, 'support': 3, 'support interface': 3, 'support transition': 3, 'prime tower': 4, 'flush / purge': 4,
@@ -1319,7 +1335,7 @@
     for (const name in by) if (name in FEAT_INDEX) out[FEAT_INDEX[name]] = by[name];
     return out;
   })();
-  const TM_PRIOR_STD = [0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 3, 30, 0.3, 60, 0.3];      // how far each coefficient is expected to be from the plan (relative for the first eight and the motion ones)
+  const TM_PRIOR_STD = [0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 3, 30, 0.3, 60, 0.3, 20, 0.15];      // how far each coefficient is expected to be from the plan (relative for the first eight and the motion ones)
   const TM_MIN_N = 40;                          // rows (a good print has hundreds) before a model is used
   const TM_ROW_MIN_S = 4, TM_ROW_MAX_S = 900, TM_ROWS_MAX = 5000;
   const TM_FORGET = 1;                          // how much of what was learned is kept at the next print: all of it (the model grows with every print until "Forget what was learned")
@@ -1345,7 +1361,12 @@
       else if (reg[k] === -2) Bs += base[k];
       else B[reg[k]] += base[k];
     }
-    job._tm = { moves: n, cat: cat, reg: reg, S: S, B: B, Bs: Bs, startEnd: startEnd };
+    // the first layer: its first move that takes time (where its fixed cost goes) and its index in job.layers
+    let l1 = -1;                                                       // (the first move of layer 1 that takes time: the first may be a retraction of none)
+    for (let k = startEnd; k < n && l1 < 0; k++) if (base[k] > 0 && cat[k] >= 0 && reg[k] === -1) l1 = k;
+    const l1Layer = startEnd < n ? job.layer[startEnd] : -1;
+    if (l1 >= 0 && job.layer[l1] !== l1Layer) l1 = -1;
+    job._tm = { moves: n, cat: cat, reg: reg, S: S, B: B, Bs: Bs, startEnd: startEnd, l1: l1, l1Layer: l1Layer };
     return job._tm;
   }
   /* a place in the plan as a move and how far into it (0..1) */
@@ -1363,14 +1384,17 @@
       const part = base[k] * Math.max(0, (k === b.k ? b.f : 1) - (k === a.k ? a.f : 0));
       if (!(part > 0) || T.cat[k] < 0) continue;
       const g = T.reg[k];
-      if (g === -1) { x[T.cat[k]] += part; const S = T.S[job.layer[k]]; if (S > 0) x[TM_LAYER] += part / S; }
+      if (g === -1) {
+        x[T.cat[k]] += part; const S = T.S[job.layer[k]]; if (S > 0) x[TM_LAYER] += part / S;
+        if (job.layer[k] === T.l1Layer) { x[TM_L1_B] += part; if (k === T.l1 && (k !== a.k || a.f === 0)) x[TM_L1_A] += 1; }      // (the fixed cost is at the very start of layer 1)
+      }
       else if (g === -2) { x[TM_ST_B] += part; if (T.Bs > 0) x[TM_ST_A] += part / T.Bs; }
       else { x[TM_CHG_B] += part; if (T.B[g] > 0) x[TM_CHG_A] += part / T.B[g]; }
     }
     return x;
   }
   /* the plan seconds a row stands for (not the fixed costs, which are counts) */
-  function tmSpanPlan(x) { let s = 0; for (let i = 0; i < TM_D; i++) if (i !== TM_LAYER && i !== TM_CHG_A && i !== TM_ST_A) s += x[i]; return s; }
+  function tmSpanPlan(x) { let s = 0; for (let i = 0; i < TM_D; i++) if (!TM_FIXED.includes(i) && i !== TM_L1_B) s += x[i]; return s; }      // (layer 1's extra counts seconds already counted by their kind)
 
   /* the plan, as a model: what the coefficients are when nothing has been learned. f is the speed the model is for (the printer's speed mode as a
      multiple of the Standard speed the plan is timed at): lines go at f times the plan's pace, waits, changes and the start do not */
@@ -1381,12 +1405,22 @@
     th[TM_WAIT] = 1; th[TM_CHG_B] = 1; th[TM_ST_B] = 1;
     return th;
   }
-  function tmPriorStd(f) { f = f > 0 ? f : 1; return TM_PRIOR_STD.map((s, i) => (i < 7 ? s / f : s)); }
+  function tmPriorStd(f) { f = f > 0 ? f : 1; return TM_PRIOR_STD.map((s, i) => (i < 7 || i === TM_L1_B ? s / f : s)); }
   const tmLevel = (st) => (st && st.speed_level > 0 ? st.speed_level : ({ 50: 1, 100: 2, 124: 3, 166: 4 })[Math.round((st && st.speed_pct) || 100)] || 2);
   const tmFactor = (st) => (st && st.speed_pct > 0 ? st.speed_pct / 100 : 1);
   const tmKey = (job, st) => (job.aligned ? 'a' : 'p') + '|' + tmLevel(st);
 
   function tmStore() { return { v: 1, models: {} }; }
+  /* an entry learned before the first layer had its terms: what it learned is kept, and the new terms start from nothing (the rows it was
+     learned from were not told which seconds were layer 1's, so they say nothing about them). Done in place; anything else is left as it is */
+  function tmUpgrade(e) {
+    if (!e || !Array.isArray(e.A) || !Array.isArray(e.b) || e.A.length !== TM_D_OLD * TM_D_OLD || e.b.length !== TM_D_OLD) return e;
+    const A = new Array(TM_D * TM_D).fill(0);
+    for (let i = 0; i < TM_D_OLD; i++) for (let j = 0; j < TM_D_OLD; j++) A[i * TM_D + j] = e.A[i * TM_D_OLD + j];
+    e.A = A; e.b = e.b.concat(new Array(TM_D - TM_D_OLD).fill(0));
+    return e;
+  }
+  function tmUpgradeStore(store) { if (store && store.models && typeof store.models === 'object') for (const k of Object.keys(store.models)) tmUpgrade(store.models[k]); return store; }
   function tmEntry(f) { return { f: f, n: 0, prints: 0, rows: 0, A: new Array(TM_D * TM_D).fill(0), b: new Array(TM_D).fill(0), e0: null, e1: null, sy: 0, s0: 0, s1: 0, pid: '', at: 0, eps: { change: 0, start: 0 } }; }
   /* the coefficients of an entry: the plan's, pulled toward what the rows say (ridge regression), kept inside what can be believed */
   function tmSolve(entry, prior) {
@@ -1410,13 +1444,15 @@
       if (!Number.isFinite(th[i])) return th0;
       if (i === TM_LAYER) th[i] = Math.max(-1, Math.min(12, th[i]));
       else if (i === TM_CHG_A || i === TM_ST_A) th[i] = Math.max(-60, Math.min(600, th[i]));
+      else if (i === TM_L1_A) th[i] = Math.max(-120, Math.min(300, th[i]));
+      else if (i === TM_L1_B) th[i] = Math.max(-0.5, Math.min(1, th[i]));
       else th[i] = Math.max(th0[i] * 0.3, Math.min(th0[i] * 3, th[i]));
     }
     return th;
   }
   /* the model to use for a key, or null when it has not seen enough */
   function tmTheta(store, key) {
-    const e = store && store.models && store.models[key];
+    const e = tmUpgrade(store && store.models && store.models[key]);
     if (!e || !(e.n >= TM_MIN_N) || !Array.isArray(e.A) || e.A.length !== TM_D * TM_D || !Array.isArray(e.b) || e.b.length !== TM_D) return null;
     return { key: key, theta: tmSolve(e), f: e.f > 0 ? e.f : 1, n: e.n, prints: e.prints, entry: e };
   }
@@ -1428,6 +1464,7 @@
   function tmTransfer(theta, fFrom, fTo) {
     const th = theta.slice(), r = (fFrom > 0 ? fFrom : 1) / (fTo > 0 ? fTo : 1);
     for (let i = 0; i < 7; i++) th[i] = theta[i] * r;
+    th[TM_L1_B] = theta[TM_L1_B] * r;
     return th;
   }
   /* the model for a mode (base 'a' or 'p', lvl 1..4; f its speed as reported, when known): its own; or what another mode taught moved to this one's
@@ -1445,7 +1482,7 @@
       return Object.assign({}, own, { theta: tmSolve(own.entry, tmTransfer(donor.theta, donor.f, own.f)), from: '' });
     }
     if (!donor) return null;
-    const e = store.models[key], ok = !!e && Array.isArray(e.A) && e.A.length === TM_D * TM_D && Array.isArray(e.b) && e.b.length === TM_D && e.f > 0;
+    const e = tmUpgrade(store.models[key]), ok = !!e && Array.isArray(e.A) && e.A.length === TM_D * TM_D && Array.isArray(e.b) && e.b.length === TM_D && e.f > 0;
     const fL = ok ? e.f : f > 0 ? f : TM_LEVEL_F[lvl] || 1, prior = tmTransfer(donor.theta, donor.f, fL);
     return { key: key, theta: ok ? tmSolve(e, prior) : prior, f: fL, n: ok ? e.n : 0, prints: donor.prints, entry: ok ? e : null, from: donor.key };
   }
@@ -1460,7 +1497,7 @@
     }
     for (const key in by) {
       const rs = by[key];
-      let e = store.models[key];
+      let e = tmUpgrade(store.models[key]);
       if (!e || e.f !== rs[0].f || !Array.isArray(e.A) || e.A.length !== TM_D * TM_D) e = store.models[key] = tmEntry(rs[0].f);
       const before = tmSolve(e), th0 = tmPrior(e.f);
       if (!(e.sy >= 0) || !(e.s0 >= 0) || !(e.s1 >= 0)) { e.sy = 0; e.s0 = 0; e.s1 = 0; }       // the error sums: an entry from before them starts them now
@@ -1514,10 +1551,14 @@
       let r = 0;
       if (b > 0 && T.cat[k] >= 0) {
         const g = T.reg[k];
-        if (g === -1) { const S = T.S[job.layer[k]]; r = b * th[T.cat[k]] + (S > 0 ? th[TM_LAYER] * b / S : 0); }
+        if (g === -1) {
+          const S = T.S[job.layer[k]]; r = b * th[T.cat[k]] + (S > 0 ? th[TM_LAYER] * b / S : 0);
+          if (job.layer[k] === T.l1Layer) r += b * th[TM_L1_B] + (k === T.l1 ? th[TM_L1_A] : 0);
+        }
         else if (g === -2) r = T.Bs > 0 ? b * (th[TM_ST_A] + th[TM_ST_B] * T.Bs) / T.Bs : b * th[TM_ST_B];
         else r = T.B[g] > 0 ? b * (th[TM_CHG_A] + th[TM_CHG_B] * T.B[g]) / T.B[g] : b * th[TM_CHG_B];
         r = Math.max(r, b * 0.05);
+        if (k === T.l1 && g === -1) r = Math.max(r, b * 0.05 + th[TM_L1_A]);         // (a delay at the start of layer 1 is not shortened with the move)
       }
       t0[k] = t; dur[k] = r; t += r;
     }
@@ -2054,7 +2095,7 @@
     return { positions: positions, normals: normals, count: nt };
   }
 
-  const api = { TM_CATS, TM_NAMES, TM_D, TM_MIN_N, tmPrep, tmPos, tmSpan, tmSpanPlan, tmPrior, tmLevel, tmFactor, tmKey, tmStore, tmEntry, tmSolve, tmTheta, tmModelFor, tmTransfer, TM_LEVEL_F, tmFold, applyLearned, keepPlace, tmFresh, tmDiag, tmChangeCandidates, tmWhichChange, tmPickChange,
+  const api = { TM_CATS, TM_NAMES, TM_D, TM_D_OLD, TM_FIXED, TM_L1_A, TM_L1_B, tmUpgrade, tmUpgradeStore, TM_MIN_N, tmPrep, tmPos, tmSpan, tmSpanPlan, tmPrior, tmLevel, tmFactor, tmKey, tmStore, tmEntry, tmSolve, tmTheta, tmModelFor, tmTransfer, TM_LEVEL_F, tmFold, applyLearned, keepPlace, tmFresh, tmDiag, tmChangeCandidates, tmWhichChange, tmPickChange,
                 CHANGE_PHASES, changeAt, parseGcode, planJob, computeBeads, applyTiming, moveAt, stateIn, FEATURES, featureId, parseDuration,
                 FL_EXTRUDE, FL_TRAVEL, FL_EONLY, FL_DWELL, FL_ARC, FL_STOP, FL_SKIP, FLAG_INFO, flagLabel,
                 SUPPORT_FEATURES, featureSegments, layerCount, layerWindow, percentWindow, printEnd, liveWindow, liveAdvance, liveNotices, liveSpeed, liveTracker, liveObserve, liveRebase, liveClock, liveCoast, lineTime, trackInfo, clockAt, replayError, liveErrors, fnvHash, jobFingerprint, liveAlarm, REC_FIELDS, recReports, replayRecording, learnFromRecording, bedSlides, CAM_VIEW, CAM_REF_Y, camViewCfg, camViewApplies, camViewPose, camViewFov, shellSegments, frameSegments, SHELL_FEATURES, shellBounds, shellClusters, targetAlternatives, featureStats, meshCorners, navMode, dragMap, wheelZoomFactor, DRAG_DEFAULTS };

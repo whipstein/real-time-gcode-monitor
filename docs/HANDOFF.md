@@ -1,4 +1,4 @@
-# Handoff: state of version 2.0.0 (local build 87, 7 Dec 2026)
+# Handoff: state of version 2.0.0 (local build 89, 9 Dec 2026)
 
 This picks up where a long Claude session left off. It worked in builds: each one a tested change Matt deployed to OrcaSlicer 2.5.1 on
 his Mac and tried on his printers. Read `CLAUDE.md` first for how to build, test and ship a change.
@@ -58,6 +58,8 @@ refer to the capture step by name) or the localStorage key. `tools/deploy_local.
 | 85 | Matt still saw the wrong plate on build 84. The pick answers only after the plugin has read the printer's file (minutes for a large one), and the tab kept the old plate meanwhile. Now, while following live, the tab shows a print only once the plugin has said which G-code it is: a pick for a new print blanks the view ("Looking for…"); found and not on screen gives "Loading…" until the G-code with that stamp arrives (another G-code that arrives does not end the blank: `meta.stamp`); not found gives "not here". `live.okBy[printer]` keeps the last confirmed `{key, stamp}`, so a confirmed print still on screen is not blanked again (Live off and on, a printer picked again). Test: `bambu_studio_page_test.py` (last section) |
 | 86 | Stage 49 named "Heating the chamber" (Matt's name from the X2D's screen). Test: `live_feed_test.py` |
 | 87 | Stage 39 named "Nozzle offset calibration" (Matt's name from the X2D's screen). Test: `live_feed_test.py` |
+| 88 | Stage 29 named "Cooling the chamber" (Matt's name from the X2D's screen). Test: `live_feed_test.py` |
+| 89 | Matt: a new print still starts 10+ s off; the timing should get closer from print to print. Replayed his X2D print (Spool A Insert, 9 Dec) offline: the saved learning (114 prints) does carry over (early rms 19 s with the plan, 12 s with it); the live pace `k` starting at x1 makes no difference (12.0-12.7 s with any start value). What it could not learn: (1) the step from the start G-code into layer 1 came in one report with "printing" (stage 0 and layer 1 together), so it was never a crossing, and the first minutes of layer 1 were never a timed stretch; now `liveObserve` makes it an anchor and a stretch when the report before was in the start (`trk.startWall`), but not an error reading. (2) The model had no first layer: two terms added, `TM_L1_A` (fixed seconds at layer 1's first move that takes time, `tmPrep` `l1`) and `TM_L1_B` (extra share of layer 1's plan seconds, scaled with the speed mode in `tmTransfer`). Stored 13-term models are upgraded in place (`tmUpgrade`, from `tmTheta`, `tmFold`, `tmModelFor`, and `timeStore`): kept, new terms from nothing. On that print, learned from it: delay 18.6 s, extra -0.02; early rms from layer 1 9.6 → 8.0 s (in-sample). Left: within layer 1 the walls ran faster and the bottom surface slower than the model (5%: -14.5 s, 7%: +13.7 s); one print cannot say whether that repeats. (3) `rec_keep` keeps the last `REC_KEPT_N` (6) learned prints per printer in `.recordings_kept/<printer>/` (rows, G-code gzipped, facts without address, serial or code); `tools/replay_kept.js` replays them with the saved learning (`--core` to compare a change, `--plan`). Tests: `first_layer_test.js` (new), `background_record_test.py` 3b, `time_model_test.js` |
 
 `CHANGELOG.md` has an *Unreleased* section; `src/changelog.json` gets the line when Matt asks for the next release.
 
@@ -83,6 +85,9 @@ Known gaps and ideas:
 - **X2D per-layer lead.** Before build 68 the replay ran a steady ~30 s ahead of the X2D at each layer change. Build 68's alignment fix
   removed most of the error on the one recorded print (rms 12 s → 4.5 s); if a lead remains, get a Live debug recording
   (Options → Record Live debug data) and replay it with `node tools/replay_debug.js LOG GCODE --layers`.
+- **The first layer** (build 89): once a few prints are kept (`.recordings_kept/`), run `node tools/replay_kept.js` and look at the first
+  15 min. If layer 1's walls and bottom surface keep going opposite ways (they did on the one X2D print), the first layer's extra could be
+  per kind of line instead of one share. Compare with `--core` on a copy of core.js before changing it.
 - **Prints from Bambu Studio** (build 76): to confirm on the A1 and the X2D, with a print sent from Bambu Studio both over the cloud and
   over LAN: Live finds the print (badge shows its name, not "no saved slice"), and the plugin's report has "-- the last look on the printer"
   ending in "read". The LIST format of Bambu's FTP server was taken from `ls -l` style listings (ha-bambulab parses the same); if a printer
@@ -93,7 +98,7 @@ Known gaps and ideas:
 - **Time left while Live** could use the measured pace (the tracker's `k`) rather than the plan's remaining time.
 - **Stage numbers on the X2D** are its `gcode_claim_action` codes (2 heat bed, 13 homing, 11/73/74 plate checks, 4 loading filament in the
   start, 54 waiting for the heatbed temperature, 39 nozzle offset calibration, 51 printing calibration lines, 0/255 printing). `STAGES` in plugin.py names the A1's, 73/74 since
-  build 77, 54 since build 78, 51 since build 79, 49 since build 86 and 39 since build 87 (Matt's names from the X2D's screen); any other new stage shows as "stage N". Ask Matt for the names his screen shows.
+  build 77, 54 since build 78, 51 since build 79, 49 since build 86, 39 since build 87 and 29 since build 88 (Matt's names from the X2D's screen); any other new stage shows as "stage N". Ask Matt for the names his screen shows.
 - **Air purification** ("print finish air filt") is an X2D option the tab assumes off; with it on the print ends ~3 min later.
 - A small cosmetic nit Matt raised around build 57 (in the Cam view work) was noted in chat only and is lost: ask him.
 
@@ -107,7 +112,7 @@ Known gaps and ideas:
 - Live: `liveWindow` (layer and percent windows; `printEnd` cap while printing), `liveSpeed`, `liveTracker` / `liveObserve` (anchors,
   pace, line numbers), `liveClock`, `liveCoast`, `liveAlarm`, `liveNotices`.
 - Learned timing: `tmPrep`, `tmRow`, `tmWatch` (start and filament-change episodes), `tmFold` (per print: `pid`), `tmSolve`,
-  `tmModelFor` / `tmTransfer` (speed modes), `applyLearned`.
+  `tmModelFor` / `tmTransfer` (speed modes), `applyLearned`, `tmUpgrade` (a model from before the first layer's two terms).
 - Background learning: `recReports`, `replayRecording`, `learnFromRecording` (also run in a Web Worker built from the page's own core
   script, `var window = self` prefix).
 
@@ -136,6 +141,8 @@ Known gaps and ideas:
 - **Problem report** (Options → Problem report → Copy): the tab's and the plugin's state; the first thing to ask for.
 - **Live debug recording** (`rgp-debug-*.jsonl.gz`, saved to the folder set in Options, Matt uses ~/Downloads): every printer report
   and the clock; replay offline with `tools/replay_debug.js` (pass the G-code to re-plan with changed code).
+- **Kept prints** (`.recordings_kept/<printer>/` in the plugin's folder, build 89): the last 6 learned prints of each printer, with their
+  G-code; `node tools/replay_kept.js` replays them all with the saved learning.
 - **The G-code:** OrcaSlicer's temp folder (`/var/folders/…/T/orcaslicer_501/orcaslicer_model/<day>/<time>#<pid>#<n>/Metadata/`) holds
   the session's slices until the project closes; saved slices are in the plugin's `.captures/` inside OrcaSlicer's data folder.
 

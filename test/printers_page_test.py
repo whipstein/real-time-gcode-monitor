@@ -18,7 +18,7 @@ window.orca = { postMessage: (m) => { window.__got.push(typeof m === 'string' ? 
 def rows(key, n, fac=1.0, slow=1.2):
     out = []
     for _ in range(n):
-        x = [0.0] * 13
+        x = [0.0] * 15                       # (the learned timing's terms since build 89: 13 before)
         for k in range(6): x[k] = random.uniform(1, 20)
         x[8] = 1.0
         y = slow * sum(x[:6]) / fac + 0.6
@@ -52,6 +52,7 @@ with sync_playwright() as p:
     ev("t=>PlaybackApp.loadText(t,{name:'A1 print.gcode'})", A1); pg.wait_for_timeout(800)
     key = ev("()=>PlaybackCore.tmKey(PlaybackApp.job, {speed_level: 2, speed_pct: 100})")
     store = ev("r=>{ const s = PlaybackCore.tmStore(); PlaybackCore.tmFold(s, r, 1, true, 'old'); return s; }", rows(key, 120))
+    e0 = store['models'][key]; e0['A'] = [e0['A'][i * 15 + j] for i in range(13) for j in range(13)]; e0['b'] = e0['b'][:13]      # (and 13 terms, as before build 89)
     ev("s=>PlaybackApp.setPrefs({timeModel: s})", store); settle()
     assert list(store['models']) == [key] and ':' not in key
 
@@ -82,6 +83,7 @@ with sync_playwright() as p:
     L = ev("()=>PlaybackApp.job.learned"); assert L and L['key'] == 'p1:' + key, L
     tm = saved()[-1]['timeModel']['models']
     assert ('p2:' + key) in tm and tm['p2:' + key]['rows'] == 100 and tm['p1:' + key]['rows'] == 120 and key not in tm, sorted(tm)
+    up = tm['p1:' + key]; assert len(up['A']) == 225 and len(up['b']) == 15 and up['n'] == e0['n'], ('the A1\'s 13 terms kept, the first layer\'s two added', len(up['A']), up['n'], e0['n'])
     assert ev("()=>document.getElementById('cvFov').value") == '66', 'the A1 keeps its Cam view settings'
     note = ev("()=>document.getElementById('learnNote').textContent"); assert note.startswith('A1:') and '1 print' in note, note
     print('a second printer: picked, its own timing and Cam view; what it learned stays its own: ok')

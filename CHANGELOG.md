@@ -9,7 +9,9 @@
 - When no saved slice is the printer's print (none with its layer count also has its time) and its file cannot be read, Live shows nothing and says why, instead of another print's model
 - Large prints: files of up to 1 GB are read from the printer and saved (was 160 MB), so a day-long print's G-code can be pulled from it
 - A print sent from OrcaSlicer while another plate of the project had just been sliced: Live shows the plate the printer is printing (the one with its layer count and time, sliced just before the send), also after OrcaSlicer is restarted
-- X2D stages named: nozzle offset calibration, heating the chamber, printing calibration lines, waiting for the heatbed temperature, build plate alignment detection, heated bed foreign object detection; the filament change card no longer stays up after the printer has moved on (at the start of a print it stayed on "Returning to the print" while the printer was cleaning the nozzle)
+- X2D stages named: nozzle offset calibration, heating the chamber, cooling the chamber, printing calibration lines, waiting for the heatbed temperature, build plate alignment detection, heated bed foreign object detection; the filament change card no longer stays up after the printer has moved on (at the start of a print it stayed on "Returning to the print" while the printer was cleaning the nozzle)
+- Learned timing knows the first layer: how late the printer starts it and how much slower or faster it runs than the other layers are learned from print to print (what was learned before is kept), and the step from the start into layer 1 is now timed, so the first minutes of a print get closer with every print
+- The last 6 prints of each printer are kept after they are learned from (the reports and the G-code, compressed), to check changes to the timing against real prints (`tools/replay_kept.js`)
 
 ## v2.0.0 (2026-12-01)
 - New name: Real-time G-code Monitor, an independent continuation of NickChung's Real G-code Playback. The tab (Playback), the capture step in process presets and the plugin files keep their names, so saved printers, learned timing and settings carry over

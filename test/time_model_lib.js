@@ -53,7 +53,7 @@ function makeRich(layers, seed, opt) {
 }
 
 // coefficient order: Walls, Infill, Surfaces, Supports, Tower and purge, Other, Travel, Waits | layer change | change: fixed, motion | start: fixed, motion
-const TRUTH = [1.15, 0.90, 1.25, 1.10, 1.30, 1.00, 1.05, 1.00, 0.7, 22, 1.1, 95, 1.2];
+const TRUTH = [1.15, 0.90, 1.25, 1.10, 1.30, 1.00, 1.05, 1.00, 0.7, 22, 1.1, 95, 1.2, 0, 0];      // (the last two: the first layer goes as the others do)
 const model = (theta, key) => ({ theta: theta, f: 1, key: key || 'p|2', n: 100, prints: 3 });
 function plan(text, align) { const j = C.parseGcode(text); C.planJob(j, { align: !!align }); return j; }
 function truthJob(text, theta) { const j = plan(text, false); if (!C.applyLearned(j, model(theta || TRUTH))) throw new Error('truth model rejected'); return j; }
@@ -86,7 +86,7 @@ function watch(text, mdl, seed, opt) {
   const rnd = lcg(seed || 3), job = plan(text, false), truth = truthJob(text, opt.truth);
   if (mdl) assert(C.applyLearned(job, mdl), 'the model is accepted');
   const trk = C.liveTracker();
-  const errs = [], lat = 0.4, dt = 0.1, idle = 12;
+  const errs = [], errT = [], lat = 0.4, dt = 0.1, idle = 12;
   let w = 0, nextRep = 0, win = null, rate = 0, simT = 0, st = null;
   const start = idle;
   while (w < start + truth.total + 40 && w < 40000) {
@@ -102,11 +102,11 @@ function watch(text, mdl, seed, opt) {
     }
     if (win && st && st.state === 'running') {
       simT = C.liveClock(trk, simT, dt, w, win, rate * trk.k);
-      if (T > 30 && T < truth.total - 5) errs.push(realTime(truth, job, simT) - T);
+      if (T > 30 && T < truth.total - 5) { errs.push(realTime(truth, job, simT) - T); errT.push(T); }
     }
   }
   const rms = Math.sqrt(errs.reduce((s, e) => s + e * e, 0) / Math.max(1, errs.length));
-  return { trk, job, truth, rms, errs, rows: trk.tm.rows.length, eps: trk.tm.eps.length };
+  return { trk, job, truth, rms, errs, errT, rows: trk.tm.rows.length, eps: trk.tm.eps.length };
 }
 const assert = require('assert');
 module.exports = { makeRich, TRUTH, model, plan, truthJob, stateAt, watch, lcg, otherTime, realTime };
