@@ -135,6 +135,17 @@ with sync_playwright() as p:
     assert sent('load_capture')[-1] == {'cmd': 'load_capture', 'id': '777', 'quiet': True, 'for': 'p1'}, sent('load_capture')[-1]
     print('a G-code asked for the printer left is not shown on the one picked: ok')
 
+    # ---- "Mine" saved from the Cam view comes back with the lens when its printer is picked again, as Mine and after it was moved by hand
+    cam = lambda: ev("()=>{ const c = PlaybackApp._camView(); return [c.on, c.own, c.fov]; }")
+    pick('p1'); ev("()=>PlaybackApp.frame('cam')"); turn(); ev("()=>PlaybackApp._viewSave()"); settle()
+    left, lens = ev("()=>PlaybackApp._viewNow()"), cam(); assert lit() == ['vMine'] and lens[0] and lens[1] and lens[2] > 40, (lit(), lens)
+    pick('p2'); ev("()=>PlaybackApp.frame('top')"); pick('p1')
+    assert lit() == ['vMine'] and cam() == lens and near(ev("()=>PlaybackApp._viewNow()"), left), (lit(), cam(), lens)
+    turn(); left = ev("()=>PlaybackApp._viewNow()"); pick('p2'); ev("()=>PlaybackApp.frame('top')"); pick('p1')
+    assert lit() == [] and cam() == lens and near(ev("()=>PlaybackApp._viewNow()"), left), (lit(), cam(), lens)
+    ev("()=>PlaybackApp._viewClear()")
+    print('Mine with the camera\'s lens, kept for its printer: ok')
+
     # ---- a removed printer's print is not kept
     pick('p2'); pick('p1'); assert ev("()=>PlaybackApp._held()") == ['p2']
     host(dict(settings('p1'), printers=[dict(PRINTERS[0], serial='Sp1', has_code=True)])); settle()

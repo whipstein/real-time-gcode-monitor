@@ -71,8 +71,51 @@ with sync_playwright() as p:
     assert near(k4['pos'], ps['pos'], 1e-6) and near(k4['dir'], ps['dir'], 1e-6) and cv()['untouched'] and cv()['btn'], 'the button puts it back where the camera is'
     drag(-80, 40); assert not cv()['untouched']; pg.keyboard.press('c'); settle()
     assert near(cam()['pos'], ps['pos'], 1e-6) and cv()['on'], 'so does C'
-    ev("()=>PlaybackApp._viewSave()"); assert 'not kept as your own view' in toast() and ev("()=>PlaybackApp._view().saved") is None, ('it is not saved as "my view"', toast())
     print('free to move, put back by the button and C: ok')
+
+    # ---- moved, it can be saved as "Mine", with the lens's wider view
+    lit = lambda: ev("()=>PlaybackApp._viewLit()")
+    drag(110, 50); pg.mouse.move(cx, cy); pg.mouse.wheel(0, -200); settle(); own = cam(); assert lit() == [] and not cv()['untouched']
+    corner = lambda: ev("pt=>PlaybackApp._project(pt)", [256, 256, 0]); at = corner()
+    pg.click('#vMine', modifiers=['Shift']); settle(); flush()
+    assert 'View saved' in toast() and lit() == ['vMine'] and cv()['own'], ('Shift-click on Mine saves it', toast(), lit())
+    assert saved()[-1]['view']['cam'] is True and ev("()=>PlaybackApp._view().start") == 'custom', ('kept with the lens, and the view prints open in', saved()[-1]['view'])
+    def is_own(what, tol=0.02):
+        k, c = cam(), cv(); w, h = c['canvas']
+        assert near(k['pos'], own['pos'], tol) and near(k['dir'], own['dir'], 1e-4), (what + ': where it was saved', k, own)
+        assert c['on'] and c['own'] and abs(c['fov'] - vfov(w / h)) < 1e-9 and near(corner(), at, 0.5) and lit() == ['vMine'], (what + ': the same picture', c, corner(), at, lit())
+    is_own('just saved')
+    for other in ('vIso', 'vTop', 'vCam'):
+        pg.click('#' + other); settle(); assert lit() == [other] and not cv()['own'], (other, lit())
+        pg.click('#vMine'); settle(); is_own('Mine after ' + other)
+    pg.click('#vCam'); settle(); assert near(cam()['pos'], ps['pos'], 1e-6) and cv()['btn'], 'Cam is still where the camera is'
+    pg.click('#vFit'); settle(); is_own('Fit')
+    load(A1.replace('; layer_height', '; another\n; layer_height', 1), 'Same place, another print.gcode'); settle(); is_own('a print over it')
+    assert "with the camera\u2019s lens" in ev("()=>PlaybackApp.reportText()"), 'the problem report says so'
+    # the camera's settings move the Cam view, not Mine (which takes the lens only)
+    setcam = lambda i, v: ev("a=>{const e=document.getElementById(a[0]); e.value=a[1]; e.dispatchEvent(new Event('input', {bubbles:true}))}", [i, str(v)])
+    setcam('cvH', 300); setcam('cvFov', 80); settle(); c = cv()
+    assert near(cam()['pos'], own['pos'], 0.02) and abs(c['fov'] - vfov(c['canvas'][0] / c['canvas'][1], {'fov': 80})) < 1e-9 and lit() == ['vMine'], ('Mine stays put', cam()['pos'], own['pos'])
+    ev("()=>document.getElementById('cvReset').click()"); settle(); is_own('the settings put back')
+    # the bed starts sliding: Mine is not put back where the camera is
+    ev("()=>PlaybackApp.setPrefs({fixed: false})"); settle(); assert near(cam()['pos'], own['pos'], 0.02) and cv()['slides'] is True, 'it stays put when the bed slides'
+    ev("()=>PlaybackApp.setPrefs({fixed: true})"); settle()
+    # a plate the camera is not made for: the usual lens, the print as big as it was
+    ev("()=>document.getElementById('vMine').click()"); settle(); tall = lambda: (lambda b: b[3] - b[1])(ev("()=>PlaybackApp._view().box")); big = tall()
+    load(BAMBU, 'Small plate.gcode'); pg.click('#vMine'); settle(); c = cv()
+    assert not c['on'] and not c['own'] and c['fov'] == 35 and lit() == ['vMine'] and 0.75 < tall() / big < 1.3, ('a 180 mm plate', c, tall(), big)
+    load(A1, 'A1 print.gcode'); pg.click('#vMine'); settle(); assert cv()['own']
+    # an own view set from a usual view has the usual lens
+    pg.click('#vIso'); settle(); drag(60, 30); pg.click('#vMine', modifiers=['Shift']); settle(); flush()
+    assert 'cam' not in saved()[-1]['view'] and not cv()['on'] and cv()['fov'] == 35, saved()[-1]['view']
+    # the Cam view just as it is can be saved too, and zoomed in close
+    pg.click('#vCam'); settle(); ev("()=>PlaybackApp._viewSave()"); settle(); pg.click('#vIso'); settle(); pg.click('#vMine'); settle()
+    assert near(cam()['pos'], ps['pos'], 0.02) and cv()['own']
+    k = cam(); t = [k['pos'][i] + k['dir'][i] * k['dist'] for i in range(3)]
+    ev("a=>PlaybackApp.look(...a)", t + [t[i] - k['dir'][i] * 2 for i in range(3)]); ev("()=>PlaybackApp._viewSave()"); assert ev("()=>PlaybackApp._view().saved") is not None, 'a close-up is kept, not only said to be'
+    ev("()=>PlaybackApp._viewClear()"); assert ev("()=>PlaybackApp._view().saved") is None
+    load(A1, 'A1 print.gcode'); pg.click('#vCam'); settle(); assert cv()['untouched']
+    print('moved, it is saved as Mine with its lens: ok')
 
     # ---- Follow and the camera picture work as they do in the other views
     ev("()=>PlaybackApp.setPrefs({fixed: false, follow: true})"); settle(); pg.click('#vCam'); settle(); ps = pose(True); k = cam()

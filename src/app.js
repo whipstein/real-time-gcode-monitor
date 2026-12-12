@@ -81,7 +81,7 @@
   const camera = new THREE.PerspectiveCamera(BASE_FOV, 1, 0.5, 5000);
   camera.up.set(0, 0, 1);
   let viewCur = null;              // the view button whose view is on screen (see viewMark)
-  const camV = { on: false, slides: null, pos: null, target: null };      // the view from the printer's camera is on (see camViewEnter); where it was put
+  const camV = { on: false, own: false, slides: null, pos: null, target: null };      // the view from the printer's camera is on (see camViewEnter); where it was put; own: it is "My view", saved with the camera's lens, not the camera's own place
 
   function setAspect(w, h) {                                  // the picture's shape changed: the camera's view shows its whole picture in it
     camera.aspect = w / h;
@@ -1493,7 +1493,8 @@
   /* ------------------------------------------------------------------ camera */
   /* "My view": the camera as the user left it, kept with the preferences and used to open a print in place of the isometric view when
      chosen. It is kept relative to the print (which way the camera looks from, how far in terms of the print's size, and where the target
-     lies against the print's middle, in print sizes), so it frames a bigger or smaller print the same way. */
+     lies against the print's middle, in print sizes), so it frames a bigger or smaller print the same way. One set from the Cam view is
+     kept with the camera's lens (cam), which sees wider than the other views: without it the same place would show less of the print. */
   const pipShiftW = new THREE.Vector3();             // how far the camera was moved to make room for the camera picture (world units)
   const frameOf = () => {
     const m = job.bed.model, size = Math.max(m.maxX - m.minX, m.maxY - m.minY, m.maxZ - m.minZ, 20), yOff = bedSlinger() ? bedGroup.position.y : 0;
@@ -1502,16 +1503,16 @@
   const finite3 = (a) => Array.isArray(a) && a.length === 3 && a.every((v) => typeof v === 'number' && isFinite(v));
   function savedView() {
     const v = prefs.view;
-    return v && finite3(v.dir) && finite3(v.off) && typeof v.k === 'number' && isFinite(v.k) && v.k > 0.05 && v.k < 50 && Math.hypot(v.dir[0], v.dir[1], v.dir[2]) > 1e-6 ? v : null;
+    return v && finite3(v.dir) && finite3(v.off) && typeof v.k === 'number' && isFinite(v.k) && v.k > 0.001 && v.k < 1000 && Math.hypot(v.dir[0], v.dir[1], v.dir[2]) > 1e-6 ? v : null;
   }
   const startView = () => (prefs.viewDefault === 'custom' && savedView() ? 'custom' : 'iso');
   function viewSave() {
     if (!job) { toast('Load a print first, then set the view you want.', true); return; }
-    if (camV.on) { toast('The camera view is not kept as your own view: pick another view, set it the way you want, then save it.'); return; }
     const f = frameOf(), t = controls.target.clone().sub(pipShiftW), v = camera.position.clone().sub(controls.target), dist = v.length();      // (without the room made for the camera picture)
     if (dist < 1e-6) return;
     const r = (x) => Math.round(x * 1e5) / 1e5, first = !savedView();
     prefs.view = { dir: v.divideScalar(dist).toArray().map(r), k: r(dist / f.d), off: [r((t.x - f.cx) / f.size), r((t.y - f.cy) / f.size), r((t.z - f.cz) / f.size)] };
+    if (camV.on) { prefs.view.cam = true; camV.own = true; camV.pos = camV.target = null; }      // (from here on it is Mine: it stays put when the bed starts or stops sliding)
     if (first) prefs.viewDefault = 'custom';
     savePrefs(); viewMark('custom'); syncOptionUI();
     toast(first ? 'View saved. New prints will open in it (Options → New prints open in).' : 'View saved.');
@@ -1541,7 +1542,10 @@
     else if (view === 'bed') { const s = Math.max(bed.x1 - bed.x0, bed.y1 - bed.y0); target.set((bed.x0 + bed.x1) / 2, (bed.y0 + bed.y1) / 2 + yOff, 0); dir = new THREE.Vector3(-0.55, -1, 0.8); return place(target, dir.normalize().multiplyScalar(s * 1.6)); }
     else if (view === 'custom' && savedView()) {
       const v = savedView(); target.add(new THREE.Vector3(v.off[0], v.off[1], v.off[2]).multiplyScalar(f.size));
-      return place(target, new THREE.Vector3(v.dir[0], v.dir[1], v.dir[2]).normalize().multiplyScalar(v.k * d));
+      let far = v.k * d;
+      if (v.cam && camViewOk()) { camV.on = camV.own = true; camV.slides = bedSlinger(); setAspect(...stageSize()); }      // (set from the Cam view: with the camera's lens)
+      else if (v.cam) { const [w, h] = stageSize(), half = Math.PI / 360; far *= Math.tan(C.camViewFov(C.camViewCfg(camRaw()), w / h) * half) / Math.tan(BASE_FOV * half); }      // (a plate the camera is not made for: the usual lens, from as far as shows the print as big)
+      return place(target, new THREE.Vector3(v.dir[0], v.dir[1], v.dir[2]).normalize().multiplyScalar(far));
     }
     else dir = new THREE.Vector3(-0.6, -1, 0.75);
     place(target, dir.normalize().multiplyScalar(d));
@@ -1582,12 +1586,16 @@
   function camViewSync() { if (camViewUntouched()) camViewPlace(); else camV.slides = bedSlinger(); }      // (a view that has been moved is left where it is, as the other views are)
   function camViewEnter() {
     if (!camViewOk()) { toast("The camera view is made for the A1's 256 mm plate."); return; }
-    camV.on = true; viewMark('cam');
+    camV.on = true; camV.own = false; viewMark('cam');
     camViewPlace();
+  }
+  function camViewReset() {                            // the camera's settings (or the printer) changed: the Cam view goes where the camera is now; "My view" stays where it is and only takes the lens
+    if (!camV.on) return;
+    if (camV.own) { setAspect(...stageSize()); dirty = true; } else camViewPlace();
   }
   function camViewLeave() {
     if (!camV.on) return;
-    camV.on = false; camV.pos = camV.target = null;
+    camV.on = camV.own = false; camV.pos = camV.target = null;
     setAspect(...stageSize()); dirty = true;
   }
   const CAM_FIELDS = [['cvFov', 'fov'], ['cvLensX', 'lensX'], ['cvFront', 'front'], ['cvH', 'h'], ['cvHead', 'head'], ['cvPitch', 'pitch']];
@@ -1601,15 +1609,14 @@
     const next = Object.assign({}, camRaw());
     if (typeof value === 'number' && isFinite(value)) next[key] = value; else return;
     const cfg = C.camViewCfg(next); if (cfg[key] !== value) return;
-    camPut(cfg); savePrefs();
-    if (camV.on) camViewPlace();
+    camPut(cfg); savePrefs(); camViewReset();
   }
   for (const [id, k] of CAM_FIELDS) {
     $(id).oninput = () => camSet(k, parseFloat($(id).value));
     $(id).onchange = () => { camSet(k, parseFloat($(id).value)); syncCamUI(); };
   }
   $('cvAspect').onchange = () => { camSet('aspect', parseFloat($('cvAspect').value)); syncCamUI(); };
-  $('cvReset').onclick = () => { camPut({}); savePrefs(); syncCamUI(); if (camV.on) camViewPlace(); };
+  $('cvReset').onclick = () => { camPut({}); savePrefs(); syncCamUI(); camViewReset(); };
   /* The camera picture covers part of the view. With the print in its middle it hides a corner of it, so the print is moved over (the camera
      is panned, nothing else changes) just far enough to be clear of the picture, and back when the picture goes. Worked out when the picture
      comes up, when it is moved or resized and when a view is chosen; not while the view is being turned or zoomed. */
@@ -2518,7 +2525,7 @@
     L.push('printed layers under "Layer only" (with the shadow): ' + ({ ghost: 'ghosted lines', colour: 'lines in colour', mesh: 'the model' }[pastLook()]) + (job && prefs.layerOnly && prefs.shadow ? (pastWanted() ? ', ' + R.pastShown + ' of ' + R.shell.count + ' shell segments shown' : ', not used here (' + (pastLook() === 'mesh' ? 'the model is chosen' : 'no shell lines in this print') + ')') : ''));
     L.push('supports under "Layer only" (with the shadow): ' + (job && prefs.layerOnly && prefs.shadow ? (pastSupWanted() ? R.pastSupShown + ' of ' + R.sup.count + ' support segments shown, ' + (pastLook() === 'colour' ? 'in colour' : 'see-through') : 'none in this print') : 'not used here') +
            '; still to come, see-through in the shadow: ' + (job && prefs.shadow ? (aheadWanted() ? R.aheadShown + ' of ' + R.sup.count + ' support segments' : 'none in this print') : 'off (no shadow)'));
-    L.push('large timer: ' + (prefs.timeShow === 'remaining' ? 'time left' : 'time passed') + '; saved view: ' + (savedView() ? 'yes (' + (startView() === 'custom' ? 'new prints open in it' : 'new prints open in the isometric view') + ')' : 'none') + (pipShiftW.lengthSq() > 0 ? '; the print was moved over for the camera picture' : ''));
+    L.push('large timer: ' + (prefs.timeShow === 'remaining' ? 'time left' : 'time passed') + '; saved view: ' + (savedView() ? 'yes (' + (startView() === 'custom' ? 'new prints open in it' : 'new prints open in the isometric view') + (savedView().cam ? ', with the camera\u2019s lens' : '') + ')' : 'none') + (pipShiftW.lengthSq() > 0 ? '; the print was moved over for the camera picture' : ''));
     L.push('model shadow: option ' + (prefs.shadow ? 'on' : 'off') + ', state ' + (R.modelState || 'not asked') + (R.shadowTotal ? ', ' + R.shadowTotal + ' triangles drawn' : ''));
     if (R.modelAsk) L.push('what the plugin was asked for: ' + jsonLine(R.modelAsk) + (R.modelAlts ? ' and ' + R.modelAlts + ' other size(s), the shell without its separate pieces' : ''));
     if (job && R.segMove) {
@@ -2595,13 +2602,13 @@
     if (!job) return null;
     const f = frameOf(), t = controls.target.clone().sub(pipShiftW), v = camera.position.clone().sub(controls.target), dist = v.length();
     if (!(dist > 1e-6)) return null;
-    return { v: viewCur || null, cam: !!camV.on, dir: v.divideScalar(dist).toArray().map(r6), k: r6(dist / f.d),
+    return { v: viewCur || null, cam: !!camV.on, own: !!camV.own, dir: v.divideScalar(dist).toArray().map(r6), k: r6(dist / f.d),
              off: [r6((t.x - f.cx) / f.size), r6((t.y - f.cy) / f.size), r6((t.z - f.cz) / f.size)] };
   }
   function viewApply(v) {                                // put a view kept with viewNow (a named view as that view, else where it was)
     if (!job || !v || typeof v !== 'object') return;
-    if (v.cam && camViewOk()) { camViewEnter(); if (v.v === 'cam') return; }
-    else if (v.v && v.v !== 'cam') { frame(v.v); return; }
+    if (v.v && v.v !== 'cam') { frame(v.v); return; }
+    if (v.cam && camViewOk()) { camViewEnter(); if (v.v === 'cam') return; camV.own = !!v.own; }
     else camViewLeave();
     if (!(finite3(v.dir) && finite3(v.off) && v.k > 0.01 && v.k < 100 && Math.hypot(v.dir[0], v.dir[1], v.dir[2]) > 1e-6)) { if (!camV.on) frame(startView()); return; }
     const f = frameOf(), target = new THREE.Vector3(f.cx + v.off[0] * f.size, f.cy + v.off[1] * f.size, f.cz + v.off[2] * f.size);
@@ -2647,7 +2654,7 @@
       if (mine) viewApply(mine);
     }
     retimeJob(); renderLearn(); syncCamUI();
-    if (camV.on && !mine) { if (camViewOk()) camViewPlace(); else frame(startView()); }      // (where the new printer's camera is)
+    if (camV.on && !mine) { if (camViewOk()) camViewReset(); else frame(startView()); }      // (where the new printer's camera is)
     const s = live.settings;
     if (wasLive && s.host && s.serial && s.has_code) liveSet(true);
     if (wasCam && s.host && s.has_code) send({ cmd: 'camera_start' });
@@ -3004,7 +3011,8 @@
     } else simT = 0;
     const pv = viewAfter && viewAfter.id === printerId() ? viewAfter.v : null; viewAfter = null;      // the first print shown after a printer was picked: that printer's view
     if (pv) { /* (put once the scene is placed, below) */ }
-    else if (camV.on) { if (!camViewOk()) frame(startView()); else if (camViewUntouched()) camViewPlace(); }               // (the camera's view stays while prints change, unless the plate is not the A1's)
+    else if (camV.on && !camViewOk()) frame(startView());
+    else if (camV.on && !camV.own) { if (camViewUntouched()) camViewPlace(); }               // (the camera's view stays while prints change, unless the plate is not the A1's)
     else if (!keepView) frame(startView());
     renderFlags();
     updateScene(true); updateHud();
@@ -3987,7 +3995,7 @@
                          _cs() { return { reading: !!cs.ctl, records: cs.records, bytes: cs.bytes, failed: cs.failed, url: cs.url }; },
                          _vid() { return { drawn: vid.drawn, fed: vid.fed, dropped: vid.dropped, errors: vid.errors, last: vid.last, codec: vid.codec, on: !!vid.dec, w: $('pipVid').width, h: $('pipVid').height, shown: !$('pipVid').hidden }; },
                          _viewLit() { return ['vIso', 'vTop', 'vFront', 'vMine', 'vCam'].filter((id) => $(id).classList.contains('on')); },
-                         _camView() { const cr = canvas.getBoundingClientRect(); return { on: camV.on, enabled: controls.enabled, fov: camera.fov, aspect: camera.aspect, slides: camV.slides, canvas: [cr.width, cr.height], btn: $('vCam').classList.contains('on'), untouched: camViewUntouched(), outline: !!document.getElementById('camFrame') }; },
+                         _camView() { const cr = canvas.getBoundingClientRect(); return { on: camV.on, own: camV.own, enabled: controls.enabled, fov: camera.fov, aspect: camera.aspect, slides: camV.slides, canvas: [cr.width, cr.height], btn: $('vCam').classList.contains('on'), untouched: camViewUntouched(), outline: !!document.getElementById('camFrame') }; },
                          _past() { const cnt = (o) => (o ? (o.userData.thin ? o.geometry.drawRange.count / 2 : o.geometry.instanceCount) : 0),
                                          info = (o, wanted, shown) => ({ wanted: wanted, shown: shown, built: !!o, visible: !!(o && o.visible), count: cnt(o), c0: o ? o.userData.c0 : null, glass: !!(o && o.material.transparent), alpha: o ? o.material.opacity : null, writes: !!(o && o.material.depthWrite),
                                                                                          res: o && o.material.resolution ? o.material.resolution.toArray() : null, lw: o && o.material.linewidth !== undefined ? o.material.linewidth : null });
