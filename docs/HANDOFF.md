@@ -65,10 +65,16 @@ refer to the capture step by name) or the localStorage key. `tools/deploy_local.
 
 `CHANGELOG.md` has an *Unreleased* section; `src/changelog.json` gets the line when Matt asks for the next release.
 
-Build 75 was tested on Matt's Mac (Playwright + Chromium in a Python 3.12 venv, with Pillow and numpy). Three tests also fail there on an
-unchanged v2.0.0 (HEAD `c5f345b`), so build 75 did not cause them, but they need a look:
-- `debug_page_test.py`: the "errors at the crossings" check, always 3.4-5.9 s against its 2.5 s median limit.
-- `rtsp_camera_test.py`: 20 of 30 video pictures arrive, every time, under Python 3.12 and 3.14.
+Build 75 was tested on Matt's Mac (Playwright + Chromium in a Python 3.12 venv, with Pillow and numpy). Three tests also failed there on an
+unchanged v2.0.0 (HEAD `c5f345b`). Two are fixed since build 91; both were faults of the test, not of the plugin:
+- `debug_page_test.py` (errors at the crossings 3.4-5.9 s against a 2.5 s limit): the test moved `performance.now()` on but not the time
+  `requestAnimationFrame` gives each frame, so the page's clock hardly ran. It now moves both, holds the time still in between and goes on by
+  0.2 s for each frame drawn (the page counts at most 0.25 s for one), so a slow computer gives the same numbers. The limits are tighter
+  (rms 0.6 s, median 1 s, worst 2 s; it gets about 0.1, 0.1 and 0.3). It also waits for each save to finish: the page ignores Save while one is running.
+- `rtsp_camera_test.py` (20 of 30 pictures): the stub camera sent its first key picture before the test's reader had connected, and a reader
+  that comes late starts at the next key picture, as it should. The stub (`h264_stub.py`, `Camera.go`) now waits for the reader.
+
+Still open:
 - `sent_page_test.py` section 7 (flaky, about 4 runs in 5): the real plugin's own "no slice found" answer for the 57-layer job can arrive
   after the test's injected "searching" message, so the badge already says "no saved slice". The test should wait for that answer first.
 

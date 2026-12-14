@@ -31,12 +31,14 @@ def unb(d):
 
 def run_feed(cam, cfg=None, seconds=3.0, pause=None, hub=True, **kw):
     """Run a feed against the camera; with a hub the pictures are read from the stream (as the tab does), each record kept as a post
-    {'cmd': 'camera_video', 'frames': [...], '_at': seconds} so the checks below read them the same way either way."""
+    {'cmd': 'camera_video', 'frames': [...], '_at': seconds} so the checks below read them the same way either way. The camera sends its first
+    picture once the reader is there: one that comes later starts at the next key picture, and the first ones are not for it."""
     posts, t_start = [], time.time()
     def keep(m): m['_at'] = time.time() - t_start; posts.append(m)
     h = mod.CameraHub(ports=(free_port(),)) if hub else None
     feed = mod.CameraFeed(dict({'host': '127.0.0.1', 'code': CODE, 'serial': '0X2D00A0000000Q7'}, **(cfg or {})), keep, tls=kw.pop('tls', False),
                           rtsp_port=cam.port if cam else 1, video_fps=50, hub=h, **kw)
+    if cam and hub: cam.go.clear()
     feed.start()
     reader = None
     t0 = time.time()
@@ -44,6 +46,7 @@ def run_feed(cam, cfg=None, seconds=3.0, pause=None, hub=True, **kw):
         if hub and reader is None:
             m = next((p for p in posts if p.get('cmd') == 'camera_stream'), None)
             if m: assert m['url'].startswith('http://127.0.0.1:'), m; reader = StreamReader(m['url'])
+        if cam and hub and h.readers(): cam.go.set()
         if reader:
             for kind, head, data in reader.drain():
                 assert kind == 'V'

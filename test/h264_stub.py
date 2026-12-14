@@ -57,7 +57,8 @@ def packets(aus, mtu=600, stap=True, ssrc=0x1234, seq0=1000, ext_every=0):
 
 class Camera(threading.Thread):
     """An RTSP camera on 127.0.0.1: digest sign-in as bblp with `code`, then the packets, interleaved, over and over (gap: seconds between
-    pictures). `drop`: packet numbers never sent. Answers a keep-alive with a reply in between the packets."""
+    pictures). `drop`: packet numbers never sent. Answers a keep-alive with a reply in between the packets. `go`: cleared, it plays but sends no
+    packets until it is set (a reader of the plugin's stream that comes after the first key picture waits for the next one, as it should)."""
 
     def __init__(self, code, pkts, sps, pps, tls=False, digest=True, gap=0.01, drop=(), loops=1, sdp_sets=True):
         super().__init__(daemon=True)
@@ -71,6 +72,7 @@ class Camera(threading.Thread):
                             '-subj', '/CN=printer'], check=True, capture_output=True)
             self.ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); self.ctx.load_cert_chain(d + '/c.pem', d + '/k.pem')
         self.log, self.keepalives, self.stop_flag, self.sent = [], 0, False, 0
+        self.go = threading.Event(); self.go.set()
 
     def run(self):
         while not self.stop_flag:
@@ -123,7 +125,8 @@ class Camera(threading.Thread):
             n = 0
             while not self.stop_flag:
                 import select
-                ready = (self.ctx and conn.pending()) or select.select([conn], [], [], 0 if playing and n < len(self.pkts) * self.loops else 0.05)[0]
+                sending = playing and self.go.is_set() and n < len(self.pkts) * self.loops
+                ready = (self.ctx and conn.pending()) or select.select([conn], [], [], 0 if sending else 0.01)[0]
                 if ready:
                     try:
                         data = conn.recv(65536)
@@ -134,7 +137,7 @@ class Camera(threading.Thread):
                 while b'\r\n\r\n' in buf:
                     req, buf = buf.split(b'\r\n\r\n', 1)
                     if handle(req.decode()) == 'play': playing = True
-                if playing and n < len(self.pkts) * self.loops:
+                if playing and self.go.is_set() and n < len(self.pkts) * self.loops:
                     i = n % len(self.pkts)
                     if i not in self.drop:
                         p = self.pkts[i]

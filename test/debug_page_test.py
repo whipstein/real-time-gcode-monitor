@@ -32,9 +32,17 @@ with sync_playwright() as p:
     pg.route('http://x.local/', lambda r: r.fulfill(body=html, content_type='text/html')); pg.goto('http://x.local/'); pg.wait_for_timeout(300)
     ev = lambda js, arg=None: pg.evaluate(js, arg) if arg is not None else pg.evaluate(js)
     ev("t=>PlaybackApp.loadText(t,{name:'Cyl test.gcode'})", GCODE); pg.wait_for_timeout(800)
-    ev("""()=>{ window.__pn = performance.now.bind(performance); window.__off = 0; performance.now = () => window.__pn() + window.__off; }""")
+    # the page's time can be moved on, and held still between two moves: both its clock and the time each frame is given (a browser counts the two from the same moment)
+    ev("""()=>{ const pn = performance.now.bind(performance), raf = window.requestAnimationFrame.bind(window), base = () => window.__held === null ? pn() : window.__held;
+             window.__off = 0; window.__held = null; performance.now = () => base() + window.__off;
+             window.requestAnimationFrame = (f) => raf((t) => f((window.__held === null ? t : window.__held) + window.__off));
+             window.__hold_time = (on) => { if (on) window.__held = pn(); else { window.__off += window.__held - pn(); window.__held = null; } }; }""")
     bump = lambda secs: ev("s=>{window.__off += s * 1000}", secs)
+    step_on = lambda secs: ev("s=>{window.__off += s * 1000; return new Promise(r=>requestAnimationFrame(()=>r()))}", secs)      # and the page has drawn a frame since
     sent = lambda cmd: ev("c=>window.__got.filter(m=>m.cmd===c)", cmd)
+    idle = lambda: pg.wait_for_function("()=>!PlaybackApp.dbg.busy", timeout=15000)      # the save before is over: the page does nothing with a Save while one is running
+    def rec(on):                                                # the checkbox, and what it starts is done (switching on first saves what was not saved)
+        idle(); ev("()=>document.getElementById('dbgChk').click()"); pg.wait_for_function("on=>PlaybackApp.dbg.on === on && !PlaybackApp.dbg.busy", arg=on, timeout=15000)
     layers = ev("()=>PlaybackApp.job.layers.map(l=>[l.t0,l.t1])"); so = 1 if ev("()=>!!PlaybackApp.job.layers[0].start") else 0
     base = dict(cmd='live_status', link='online', state='running', layer=1, total=len(layers) - so, percent=-1, remaining_min=3, job='Tubs', task='77', stage=0, error=0,
                 error_text='', hms=[], fault='', speed_pct=100, speed_name='Standard', speed_level=2, speed_mag=100, nozzle=220, nozzle_target=220, bed=60, bed_target=60, line=-1)
@@ -63,14 +71,15 @@ with sync_playwright() as p:
     print('on: header and print recorded, the plugin told, REC shown')
 
     # ---- a stretch of printing: a report every 2 s of the page's time, a layer every 28 s; the plugin's raw notes ride along
-    n_sent = 0
+    # (the page counts at most 0.25 s for a frame, so its time goes on by 0.2 s for each frame drawn and not by itself: the same on a slow computer)
+    n_sent = 0; ev("()=>window.__hold_time(true)")
     for i in range(1, 7):
-        for step in range(112):                                 # a layer every 28 s of the page's time, in steps of 0.25 s (a frame each), a report every 2 s
-            if step % 8 == 0:
-                raw = [{'t': 1730000000.0 + n_sent * 2, 'k': {'layer_num': i, 'mc_percent': n_sent % 100, 'nozzle_temper': 220.1}}] if step % 16 == 0 else []
+        for step in range(140):
+            if step % 10 == 0:
+                raw = [{'t': 1730000000.0 + n_sent * 2, 'k': {'layer_num': i, 'mc_percent': n_sent % 100, 'nozzle_temper': 220.1}}] if step % 20 == 0 else []
                 ev("s=>PlaybackApp.onHostMessage(s)", dict(base, layer=i, dbg=raw) if raw else dict(base, layer=i)); n_sent += 1
-            bump(0.25); pg.wait_for_timeout(18)
-    pg.wait_for_timeout(700)
+            step_on(0.2)
+    ev("()=>window.__hold_time(false)"); pg.wait_for_timeout(700)
     recs = L(); kinds = {}
     for r in recs: kinds[r['k']] = kinds.get(r['k'], 0) + 1
     assert kinds.get('rep') == n_sent + 1, ('a record for each report', kinds, n_sent)
@@ -114,8 +123,8 @@ with sync_playwright() as p:
     out = json.loads(subprocess.run(['node', 'debug_replay_check.js', lf, gfile], capture_output=True, text=True, check=True).stdout)
     assert out['textMatch'] and out['planMatch'], ('the file is the one the log was made with', out)
     assert out['reps'] == n_sent + 4 and out['observed'] == n_sent + 4 and out['kMismatch'] == 0 and out['evMismatch'] == 0 and out['lineMismatch'] == 0 and out['kMaxDiff'] < 1e-6, ('the same pace (to the six decimals it was written with) and crossings come out of the same reports', out)
-    assert out['clkN'] >= 20 and out['clkRms'] < 1.5, ('and a clock close to the one that was shown', out['clkRms'], out['clkMax'])
-    assert out['events'] >= 4 and out['simErrs'] >= 3 and out['recErrs'] >= 3 and sorted(out['errDiff'])[len(out['errDiff']) // 2] < 2.5 and max(out['errDiff']) < 6, ('and about the same errors at the crossings (the page\'s time is moved in steps here, so a wait at the end of a layer is only roughly the same)', out['errDiff'])
+    assert out['clkN'] >= 20 and out['clkRms'] < 0.6, ('and a clock close to the one that was shown', out['clkRms'], out['clkMax'])
+    assert out['events'] >= 4 and out['simErrs'] >= 3 and out['recErrs'] >= 3 and sorted(out['errDiff'])[len(out['errDiff']) // 2] < 1 and max(out['errDiff']) < 2, ('and the same errors at the crossings, but for the steps the page\'s time is moved in here', out['errDiff'])
     shown = subprocess.run(['node', '../tools/replay_debug.js', lf, gfile, '--layers'], capture_output=True, text=True); assert shown.returncode == 0, shown.stderr
     assert 'the file the log was made with' in shown.stdout and 'error at crossings' in shown.stdout and 'by the length of the stretch' in shown.stdout and 'pace' in shown.stdout, shown.stdout
     other = os.path.join(work, 'other.gcode'); open(other, 'w').write(GCODE.replace('G1 X', 'G1 X', 1) + '\nG1 X100 Y100 E1 F1200\n')
@@ -125,7 +134,7 @@ with sync_playwright() as p:
     # ---- the print ends: saved by itself after the last reports, and recording stops
     nb = len(sent('save_begin')); cmd('st', state='finished', layer=len(layers) - so, percent=100, stage=255); pg.wait_for_timeout(300)
     assert len(sent('save_begin')) == nb, 'not at once: the last reports are still coming'
-    pg.wait_for_timeout(4700)
+    pg.wait_for_function("()=>!PlaybackApp.dbg.on", timeout=20000)
     assert len(sent('save_begin')) == nb + 1 and ev("()=>PlaybackApp.dbg.on") is False and ev("()=>document.getElementById('dbgChk').checked") is False, 'saved when the print ended, and stopped'
     assert sent('live_debug')[-1]['on'] is False, 'and the plugin is told to stop'
     t2 = [json.loads(x) for x in gzip.decompress(saved_bytes(1)).decode().splitlines()]; assert [r for r in t2 if r['k'] == 'rep'][-1]['st']['state'] == 'finished' and t2[-1]['k'] == 'end', 'the last reports are in it'
@@ -133,11 +142,11 @@ with sync_playwright() as p:
     print('print ended: saved by itself after the last reports, recording stopped')
 
     # ---- a new recording never throws away one that was not saved
-    ev("()=>document.getElementById('dbgChk').click()"); pg.wait_for_timeout(200)
+    rec(True)
     cmd('st', layer=3, state='running', stage=0); pg.wait_for_timeout(100)
-    nb = len(sent('save_begin')); ev("()=>document.getElementById('dbgChk').click()"); pg.wait_for_timeout(200)          # off: kept
+    rec(False); nb = len(sent('save_begin'))                     # off: kept
     assert ev("()=>PlaybackApp.dbg.lines.length") > 3 and ev("()=>PlaybackApp.dbg.dirty") is True
-    ev("()=>document.getElementById('dbgChk').click()"); pg.wait_for_function("n=>window.__got.filter(m=>m.cmd==='save_begin').length > n", arg=nb, timeout=15000); pg.wait_for_timeout(300)
+    rec(True); assert len(sent('save_begin')) == nb + 1, 'the unsaved one is saved'
     recs3 = L(); assert recs3[0]['k'] == 'hdr' and len(recs3) <= 8 and ev("()=>PlaybackApp.dbg.reps") <= 2 and ev("()=>PlaybackApp.dbg.on") is True, ('a fresh recording after the unsaved one was saved', len(recs3))
     print('switching on again saves the unsaved recording first')
 
@@ -146,23 +155,23 @@ with sync_playwright() as p:
     assert len(sent('save_begin')) == nb and ev("()=>PlaybackApp.dbg.on") is True, 'a few reports are not a recording'
 
     # ---- a print that ends while the tab is out of view is saved when the tab is back
-    ev("()=>document.getElementById('dbgChk').click()"); pg.wait_for_timeout(200)                       # off
-    ev("()=>document.getElementById('dbgChk').click()"); pg.wait_for_timeout(600)                       # a new recording (the old one is saved first)
+    rec(False)
+    rec(True)                                                   # a new recording (the old one is saved first)
     for i in range(22): cmd('st', layer=3); bump(2); pg.wait_for_timeout(25)
     nb = len(sent('save_begin')); cmd('st', state='finished', layer=3, percent=100, stage=255); ev("()=>PlaybackApp.onLeave('test')"); pg.wait_for_timeout(4800)
     assert len(sent('save_begin')) == nb and ev("()=>PlaybackApp.dbg.pendingFinish") is True and ev("()=>PlaybackApp.dbg.on") is True, 'nothing is done while the tab is away'
-    ev("()=>PlaybackApp.onReturn('test')"); pg.wait_for_function("n=>window.__got.filter(m=>m.cmd==='save_begin').length > n", arg=nb, timeout=15000); pg.wait_for_timeout(300)
+    ev("()=>PlaybackApp.onReturn('test')"); pg.wait_for_function("n=>window.__got.filter(m=>m.cmd==='save_begin').length > n", arg=nb, timeout=15000); idle(); pg.wait_for_timeout(300)
     assert ev("()=>PlaybackApp.dbg.on") is False and ev("()=>PlaybackApp.dbg.pendingFinish") is False, 'saved when the tab is back, and stopped'
     print('the print ended while away: saved on return; too few reports: not saved')
 
     # ---- a size limit stops it, and what was recorded can still be saved
-    ev("()=>document.getElementById('dbgChk').click()"); pg.wait_for_timeout(300)
+    rec(True)
     ev("()=>{PlaybackApp.dbg.max = 6000}")
     for i in range(12): cmd('st', state='running', stage=0, layer=3); bump(2); pg.wait_for_timeout(30)
     assert ev("()=>PlaybackApp.dbg.on") is False and ev("()=>PlaybackApp.dbg.capped") is True and 'size limit' in ev("()=>document.getElementById('toast').textContent"), 'stops at the limit and says so'
     assert ev("()=>PlaybackApp.dbg.size") <= 6000 and 'size limit' in ev("()=>document.getElementById('dbgText').textContent")
     assert sent('live_debug')[-1]['on'] is False
-    nb = len(sent('save_begin')); ev("()=>document.getElementById('dbgSave').click()"); pg.wait_for_function("n=>window.__got.filter(m=>m.cmd==='save_begin').length > n", arg=nb, timeout=15000)
+    idle(); nb = len(sent('save_begin')); ev("()=>document.getElementById('dbgSave').click()"); pg.wait_for_function("n=>window.__got.filter(m=>m.cmd==='save_begin').length > n", arg=nb, timeout=15000)
     print('size limit: stops and says so, still saves')
 
     # ---- a folder of the user's choosing: Options -> Save debug recordings in
@@ -175,16 +184,16 @@ with sync_playwright() as p:
     assert ev("()=>Object.keys(localStorage).filter(k=>k.endsWith('-prefs')).map(k=>JSON.parse(localStorage[k]).dbgDir)") == [DIR], 'remembered (here and in the plugin)'
     assert 'folder set: ' + DIR in ev("()=>PlaybackApp.reportText()"), 'the problem report says a folder is set'
     nb = len(sent('save_begin')); ev("()=>{ window.__note = 'could not use /nope (Permission denied), so it went in the exports folder'; }")
-    ev("()=>document.getElementById('dbgSave').click()"); pg.wait_for_function("n=>window.__got.filter(m=>m.cmd==='save_begin').length > n", arg=nb, timeout=15000)
+    idle(); ev("()=>document.getElementById('dbgSave').click()"); pg.wait_for_function("n=>window.__got.filter(m=>m.cmd==='save_begin').length > n", arg=nb, timeout=15000)
     assert sent('save_begin')[-1]['dir'] == DIR, 'the plugin is told which folder'
     pg.wait_for_function("()=>document.getElementById('dbgText').textContent.includes('could not use /nope')", timeout=5000)
     assert 'could not use /nope' in ev("()=>document.getElementById('toast').textContent"), 'and when it could not use it, the page says so'
     ev("()=>{ window.__note = ''; const e = document.getElementById('dbgDir'); e.value = ''; e.dispatchEvent(new Event('change')); }")
-    nb = len(sent('save_begin')); ev("()=>document.getElementById('dbgSave').click()"); pg.wait_for_function("n=>window.__got.filter(m=>m.cmd==='save_begin').length > n", arg=nb, timeout=15000)
+    idle(); nb = len(sent('save_begin')); ev("()=>document.getElementById('dbgSave').click()"); pg.wait_for_function("n=>window.__got.filter(m=>m.cmd==='save_begin').length > n", arg=nb, timeout=15000)
     assert sent('save_begin')[-1].get('dir') is None and 'folder set' not in ev("()=>PlaybackApp.reportText()"), 'emptied: back to the exports folder'
     # the plugin is waiting for the user's answer to OrcaSlicer's permission prompt: the page waits too, and says so
     ev("d=>{ const e = document.getElementById('dbgDir'); e.value = d; e.dispatchEvent(new Event('change')); window.__hold = true; window.__longTimers.length = 0; }", DIR)
-    nb = len(sent('save_begin')); ev("()=>document.getElementById('dbgSave').click()"); pg.wait_for_function("()=>!!window.__heldId", timeout=15000)
+    idle(); nb = len(sent('save_begin')); ev("()=>document.getElementById('dbgSave').click()"); pg.wait_for_function("()=>!!window.__heldId", timeout=15000)
     hid = ev("()=>window.__heldId"); assert ev("()=>window.__longTimers.length") == 0, 'the ordinary wait is the short one'
     ev("m=>PlaybackApp.onHostMessage(m)", dict(cmd='save_wait', id=hid, folder=DIR)); pg.wait_for_timeout(100)
     tt = ev("()=>document.getElementById('toast').textContent"); assert DIR in tt and 'permission prompt' in tt and 'Yes' in tt, ('says what it is waiting for', tt)
