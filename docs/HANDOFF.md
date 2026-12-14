@@ -66,17 +66,15 @@ refer to the capture step by name) or the localStorage key. `tools/deploy_local.
 `CHANGELOG.md` has an *Unreleased* section; `src/changelog.json` gets the line when Matt asks for the next release.
 
 Build 75 was tested on Matt's Mac (Playwright + Chromium in a Python 3.12 venv, with Pillow and numpy). Three tests also failed there on an
-unchanged v2.0.0 (HEAD `c5f345b`). Two are fixed since build 91; both were faults of the test, not of the plugin:
+unchanged v2.0.0 (HEAD `c5f345b`). They are fixed since build 91; all were faults of the test, not of the plugin:
 - `debug_page_test.py` (errors at the crossings 3.4-5.9 s against a 2.5 s limit): the test moved `performance.now()` on but not the time
   `requestAnimationFrame` gives each frame, so the page's clock hardly ran. It now moves both, holds the time still in between and goes on by
   0.2 s for each frame drawn (the page counts at most 0.25 s for one), so a slow computer gives the same numbers. The limits are tighter
   (rms 0.6 s, median 1 s, worst 2 s; it gets about 0.1, 0.1 and 0.3). It also waits for each save to finish: the page ignores Save while one is running.
 - `rtsp_camera_test.py` (20 of 30 pictures): the stub camera sent its first key picture before the test's reader had connected, and a reader
   that comes late starts at the next key picture, as it should. The stub (`h264_stub.py`, `Camera.go`) now waits for the reader.
-
-Still open:
-- `sent_page_test.py` section 7 (flaky, about 4 runs in 5): the real plugin's own "no slice found" answer for the 57-layer job can arrive
-  after the test's injected "searching" message, so the badge already says "no saved slice". The test should wait for that answer first.
+- `sent_page_test.py` (flaky, sections 7 and 9): the real plugin answers each look from a thread, and its answer could land after the one the test gives
+  in its place. `settle()` now waits until the plugin has answered every look. It passes with the answers delayed by up to 3 s and with every core busy.
 
 ## Open items
 - **Matt's A1, 6 Dec (root cause found):** the print is plate 12 of "/Dry_Filament_Rack.gcode.3mf" in the A1's top folder (829 layers, 23 h 44 min). Its plate G-code is 134,685,211 bytes, just over the old `IMPORT_MAX_BYTES` (134,217,728), so every look until build 84 skipped it as "too big to save" and fell back to other files. Build 84 saved it (slice 1796592605283). Oddity not looked into: OrcaSlicer's 07:49 send was named "..._plate_12", but the slice it was tied to had 877 layers.

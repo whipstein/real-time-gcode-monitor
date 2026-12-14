@@ -23,7 +23,8 @@ orca.pages.PagesPluginCapabilityBase.sender = outq.put
 BRIDGE = r"""
 (function () {
   var handlers = [];
-  window.orca = { postMessage: function (d) { window.__toPy(JSON.stringify({channel:'orca',kind:'message',data:d===undefined?null:d})); },
+  window.__looks = 0;
+  window.orca = { postMessage: function (d) { if (d && d.cmd === 'live_pick') window.__looks++; window.__toPy(JSON.stringify({channel:'orca',kind:'message',data:d===undefined?null:d})); },
                   onMessage: function (cb) { if (typeof cb === 'function') handlers.push(cb); } };
   window.__orcaDispatch = function (p) { var d = p ? p.data : null; for (var i = 0; i < handlers.length; i++) { try { handlers[i](d); } catch (e) { console.error(e); } } };
 })();"""
@@ -48,6 +49,21 @@ def until(pg, test, ms=30000):
         if test():
             return True
     return False
+
+
+def settle(pg, ms):
+    """pump, and then until the plugin has given its own last answer to every look (live_pick) the page asked for, and the G-code it chose is on
+    screen. It answers from a thread, in its own time: an answer still on its way would land after the ones the test gives in its place."""
+    pump(pg, ms)
+
+    def done():
+        asked = [m for m in from_page if m.get('cmd') == 'live_pick']
+        answers = [m for m in to_page if m.get('cmd') == 'live_pick_result' and not m.get('searching')]
+        if not len(asked) == len(answers) == pg.evaluate("()=>window.__looks"):
+            return False
+        last = answers[-1] if answers else {}
+        return not last.get('found') or last.get('same') or pg.evaluate("()=>PlaybackApp._loadedStamp()") == last['stamp']
+    assert done() or until(pg, done), ('every look is answered', [m for m in to_page if m.get('cmd') == 'live_pick_result'][-3:])
 
 
 def slice_it(text, name):
@@ -143,34 +159,34 @@ with sync_playwright() as p:
 
     # 6) Live: a print that starts after one that ended is looked at again, even with the same name and layer count
     pg.evaluate("()=>{PlaybackApp.live.on = true; PlaybackApp.live.link = 'online';}")
-    live_status(pg, 'running', layers); pump(pg, 600)
+    live_status(pg, 'running', layers); settle(pg, 600)
     picks = lambda: [m for m in from_page if m.get('cmd') == 'live_pick']
     assert len(picks()) == 1, picks()
-    live_status(pg, 'running', layers); pump(pg, 400)
+    live_status(pg, 'running', layers); settle(pg, 400)
     assert len(picks()) == 1, 'the same print is not looked at again and again'
-    live_status(pg, 'finished', layers); pump(pg, 300)
+    live_status(pg, 'finished', layers); settle(pg, 300)
     assert len(picks()) == 1
-    live_status(pg, 'prepare', layers); pump(pg, 600)
+    live_status(pg, 'prepare', layers); settle(pg, 600)
     assert len(picks()) == 2, ('a new print starts: look again', picks())
-    live_status(pg, 'running', layers, task='88'); pump(pg, 600)
+    live_status(pg, 'running', layers, task='88'); settle(pg, 600)
     assert len(picks()) == 3, 'a job id the printer reports that is new is a new job as well'
-    live_status(pg, 'running', layers, task='88', file='/data/Metadata/plate_3.gcode'); pump(pg, 600)
+    live_status(pg, 'running', layers, task='88', file='/data/Metadata/plate_3.gcode'); settle(pg, 600)
     assert len(picks()) == 4 and picks()[-1].get('file') == '/data/Metadata/plate_3.gcode' and picks()[-1].get('state') == 'running', ('the printer\'s file and state go to the plugin, and a new file is a new look', picks()[-1])
     print('Live looks again when a new print starts: ok')
 
     # 7) while the plugin looks for the printer's G-code (a plate file), the badge says so; only when it found none does it say there is none
     badge = lambda: pg.evaluate("()=>document.getElementById('liveBadge').textContent")
-    live_status(pg, 'running', layers + 7, task='99'); pump(pg, 600)
+    live_status(pg, 'running', layers + 7, task='99'); settle(pg, 600)
     pg.evaluate("m => PlaybackApp.onHostMessage(m)", {'cmd': 'live_pick_result', 'found': False, 'searching': True, 'reason': 'looking', 'job': 'Cylinder', 'total': layers + 7})
-    pump(pg, 300)
+    settle(pg, 300)
     assert 'looking for the printer' in badge() and 'no saved slice' not in badge() and f'{layers + 7} layers' in badge(), badge()
     pg.evaluate("m => PlaybackApp.onHostMessage(m)", {'cmd': 'live_pick_result', 'found': False, 'reason': 'none of the 3 saved slice(s) has 40 layers', 'job': 'Cylinder', 'total': layers + 7})
-    pump(pg, 300)
+    settle(pg, 300)
     assert 'this print’s G-code is not here' in badge() and 'looking for' not in badge(), badge()
     pg.evaluate("m => PlaybackApp.onHostMessage(m)", {'cmd': 'live_pick_result', 'found': False, 'searching': True, 'reason': 'looking', 'job': 'Cylinder', 'total': layers + 7})
-    pump(pg, 200)
+    settle(pg, 200)
     pg.evaluate("m => PlaybackApp.onHostMessage(m)", {'cmd': 'live_pick_result', 'found': True, 'same': True, 'stamp': 'k1', 'name': 'x', 'layers': layers + 7, 'sent': True, 'when': 'now'})
-    pump(pg, 300)
+    settle(pg, 300)
     assert 'looking for' not in badge() and 'no saved slice' not in badge(), ('found: neither', badge())
     print('the badge says it is looking, not that there is no slice, while the plugin looks: ok')
 
@@ -182,35 +198,35 @@ with sync_playwright() as p:
     shown_stamp = [m for m in to_page if m.get('cmd') == 'gcode_begin'][-1]['stamp']
     pg.evaluate("()=>{PlaybackApp.live.pickStamp = ''}")
     n0 = len(picks())
-    st8('prepare', -1, -1, '801'); pump(pg, 600)
+    st8('prepare', -1, -1, '801'); settle(pg, 600)
     assert len(picks()) == n0 + 1 and picks()[-1]['pct'] == -1 and picks()[-1]['remain'] == -1, ('nothing known yet: -1 for both', picks()[-1])
     reply = {'cmd': 'live_pick_result', 'found': True, 'same': True, 'stamp': shown_stamp, 'name': 'x', 'layers': layers, 'sent': True, 'when': 'now', 'alike': 3, 'timed': False}
-    pg.evaluate("m => PlaybackApp.onHostMessage(m)", reply); pump(pg, 200)
-    st8('running', 5, 30, '801'); pump(pg, 400)
+    pg.evaluate("m => PlaybackApp.onHostMessage(m)", reply); settle(pg, 200)
+    st8('running', 5, 30, '801'); settle(pg, 400)
     assert len(picks()) == n0 + 1, 'not at once: the plugin was only just asked'
     pg.evaluate("()=>{PlaybackApp.live.pickAt = -1e9}")
-    st8('running', 5, 30, '801'); pump(pg, 600)
+    st8('running', 5, 30, '801'); settle(pg, 600)
     assert len(picks()) == n0 + 2 and picks()[-1]['pct'] == 5 and picks()[-1]['remain'] == 30 and picks()[-1]['state'] == 'running', ('the printer\'s numbers go along', picks()[-1])
-    pg.evaluate("m => PlaybackApp.onHostMessage(m)", reply); pump(pg, 200)
+    pg.evaluate("m => PlaybackApp.onHostMessage(m)", reply); settle(pg, 200)
     for k in (3, 4):                                                     # still no evidence (the plugin said timed: false): two more looks, then it stops
         pg.evaluate("()=>{PlaybackApp.live.pickAt = -1e9}")
-        st8('running', 6, 29, '801'); pump(pg, 500)
+        st8('running', 6, 29, '801'); settle(pg, 500)
         assert len(picks()) == n0 + k, (k, len(picks()) - n0)
-        pg.evaluate("m => PlaybackApp.onHostMessage(m)", reply); pump(pg, 200)
+        pg.evaluate("m => PlaybackApp.onHostMessage(m)", reply); settle(pg, 200)
     pg.evaluate("()=>{PlaybackApp.live.pickAt = -1e9}")
-    st8('running', 7, 28, '801'); pump(pg, 500)
+    st8('running', 7, 28, '801'); settle(pg, 500)
     assert len(picks()) == n0 + 4, ('after three more looks it stops asking', len(picks()) - n0)
-    st8('prepare', -1, -1, '802'); pump(pg, 500)                         # a new job starts over
+    st8('prepare', -1, -1, '802'); settle(pg, 500)                         # a new job starts over
     assert len(picks()) == n0 + 5
-    pg.evaluate("m => PlaybackApp.onHostMessage(m)", dict(reply, timed=True)); pump(pg, 200)
+    pg.evaluate("m => PlaybackApp.onHostMessage(m)", dict(reply, timed=True)); settle(pg, 200)
     pg.evaluate("()=>{PlaybackApp.live.pickAt = -1e9}")
-    st8('running', 8, 27, '802'); pump(pg, 500)
+    st8('running', 8, 27, '802'); settle(pg, 500)
     assert len(picks()) == n0 + 5, 'the minutes decided it: no more looks'
-    st8('prepare', -1, -1, '803'); pump(pg, 500)
+    st8('prepare', -1, -1, '803'); settle(pg, 500)
     assert len(picks()) == n0 + 6
-    pg.evaluate("m => PlaybackApp.onHostMessage(m)", reply); pump(pg, 200)
+    pg.evaluate("m => PlaybackApp.onHostMessage(m)", reply); settle(pg, 200)
     pg.evaluate("()=>{PlaybackApp.live.pickAt = -1e9; PlaybackApp.live.pickStamp = 'k-other'}")
-    st8('running', 9, 26, '803'); pump(pg, 500)
+    st8('running', 9, 26, '803'); settle(pg, 500)
     assert len(picks()) == n0 + 6, 'the tab shows something else now (the user loaded it): it is left alone'
     print('the tab sends the printer\'s percent and minutes left, and looks again once when the first look had none: ok')
 
@@ -223,40 +239,40 @@ with sync_playwright() as p:
     stamp9 = [m for m in to_page if m.get('cmd') == 'gcode_begin'][-1]['stamp']
     pg.evaluate("()=>{PlaybackApp.live.pickStamp = ''}")
     n9 = len(picks())
-    st9(-1, -1, '901', speed=166, name='Ludicrous', state='prepare'); pump(pg, 600)
+    st9(-1, -1, '901', speed=166, name='Ludicrous', state='prepare'); settle(pg, 600)
     assert len(picks()) == n9 + 1 and picks()[-1]['speed'] == 1.66, ('the printer\'s speed mode goes along, as a share of Standard', picks()[-1])
-    st9(-1, -1, '902', speed=0, name='', state='prepare'); pump(pg, 600)
+    st9(-1, -1, '902', speed=0, name='', state='prepare'); settle(pg, 600)
     assert picks()[-1]['speed'] == 0, 'not reported: 0'
     one = {'cmd': 'live_pick_result', 'found': True, 'same': True, 'stamp': stamp9, 'name': 'x', 'layers': layers, 'sent': False, 'when': 'now', 'alike': 1, 'timed': False,
            'misfit': False, 'recheck': True}
-    pg.evaluate("m => PlaybackApp.onHostMessage(m)", one); pump(pg, 200)
+    pg.evaluate("m => PlaybackApp.onHostMessage(m)", one); settle(pg, 200)
     n9 = len(picks())
     pg.evaluate("()=>{PlaybackApp.live.pickAt = -1e9}")
-    st9(12, 150, '902'); pump(pg, 600)
+    st9(12, 150, '902'); settle(pg, 600)
     assert len(picks()) == n9 + 1 and picks()[-1]['pct'] == 12 and picks()[-1]['remain'] == 150, ('one slice has the count, and the plugin could not check it yet: look again with the numbers', picks()[-1])
-    pg.evaluate("m => PlaybackApp.onHostMessage(m)", dict(one, recheck=False)); pump(pg, 200)
+    pg.evaluate("m => PlaybackApp.onHostMessage(m)", dict(one, recheck=False)); settle(pg, 200)
     pg.evaluate("()=>{PlaybackApp.live.pickAt = -1e9}")
-    st9(13, 148, '902'); pump(pg, 500)
+    st9(13, 148, '902'); settle(pg, 500)
     assert len(picks()) == n9 + 1, 'checked and fits: no more looks'
-    pg.evaluate("m => PlaybackApp.onHostMessage(m)", dict(one, misfit=True, recheck=True)); pump(pg, 300)
+    pg.evaluate("m => PlaybackApp.onHostMessage(m)", dict(one, misfit=True, recheck=True)); settle(pg, 300)
     assert 'does not fit the printer' in badge() and 'may not be the print that is running' in badge(), badge()
     assert pg.evaluate("()=>document.getElementById('liveBadge').className").count('warn') == 1, 'a warning'
-    st9(14, 146, '902'); pump(pg, 500)
+    st9(14, 146, '902'); settle(pg, 500)
     assert len(picks()) == n9 + 2, 'it does not fit and nothing better was found: look again (the plugin does the searching, at its own pace)'
     assert 'this print’s G-code is not here: looking again shortly' in badge(), ('the plugin\'s answer to that look: no slice is the print, so nothing is shown (build 84)', badge())
-    pg.evaluate("m => PlaybackApp.onHostMessage(m)", dict(one, misfit=True, recheck=True)); pump(pg, 200)
+    pg.evaluate("m => PlaybackApp.onHostMessage(m)", dict(one, misfit=True, recheck=True)); settle(pg, 200)
     pg.evaluate("()=>{PlaybackApp.live.pickAt = -1e9}")
-    st9(15, 144, '902'); pump(pg, 500)
+    st9(15, 144, '902'); settle(pg, 500)
     assert len(picks()) == n9 + 3, 'a third look'
-    pg.evaluate("m => PlaybackApp.onHostMessage(m)", dict(one, misfit=True, recheck=True)); pump(pg, 200)
+    pg.evaluate("m => PlaybackApp.onHostMessage(m)", dict(one, misfit=True, recheck=True)); settle(pg, 200)
     pg.evaluate("()=>{PlaybackApp.live.pickAt = -1e9}")
-    st9(15, 143, '902'); pump(pg, 500)
+    st9(15, 143, '902'); settle(pg, 500)
     assert len(picks()) == n9 + 3, 'three looks at most'
-    pg.evaluate("m => PlaybackApp.onHostMessage(m)", dict(one, misfit=True, recheck=True, stamp='k-not-on-screen')); pump(pg, 300)
-    st9(16, 142, '902'); pump(pg, 300)
+    pg.evaluate("m => PlaybackApp.onHostMessage(m)", dict(one, misfit=True, recheck=True, stamp='k-not-on-screen')); settle(pg, 300)
+    st9(16, 142, '902'); settle(pg, 300)
     assert 'does not fit the printer' not in badge(), ('only for the slice that is on screen', badge())
-    pg.evaluate("m => PlaybackApp.onHostMessage(m)", dict(one, misfit=False, recheck=False)); pump(pg, 300)
-    st9(17, 140, '902'); pump(pg, 300)
+    pg.evaluate("m => PlaybackApp.onHostMessage(m)", dict(one, misfit=False, recheck=False)); settle(pg, 300)
+    st9(17, 140, '902'); settle(pg, 300)
     assert 'does not fit the printer' not in badge(), badge()
     print('the tab sends the printer\'s speed, looks again when the plugin could not check or found a misfit, and warns while what it shows does not fit: ok')
 
