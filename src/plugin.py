@@ -2184,13 +2184,20 @@ class LiveFeed(threading.Thread):
             except (TypeError, ValueError):
                 return None
 
-        def raw(key):                                         # a value exactly as the printer sent it (for tooltips)
-            v = r.get(key)
+        # The printer reports its fans twice: in 16 steps (0 to 15, rounded down: a fan at 10% reads 1, which is 7%), and exactly, all three
+        # packed in one number ("fan_gear", a byte each, 0 to 255, as the G-code's M106 S has them). The exact one is used when there is one.
+        # After a failed print an X2D was seen to leave the steps at 14 of 15 with the fan off; its exact number said 0, which was right.
+        gear = r.get("fan_gear")
+        exact = isinstance(gear, int) and not isinstance(gear, bool) and gear >= 0
+        fan_byte = {"cooling_fan_speed": 0, "big_fan1_speed": 8, "big_fan2_speed": 16}
+
+        def raw(key):                                         # a fan's number as the printer sent it (for tooltips)
+            v = (gear >> fan_byte[key]) & 0xFF if exact else r.get(key)
             return None if v is None else str(v)[:8]
 
-        def fan(key):                                         # the printer reports fans in 16 steps (0 to 15): a percentage
+        def fan(key):                                         # a fan's speed as a percentage
             try:
-                return max(0, min(100, round(float(r.get(key)) / 15 * 100)))
+                return max(0, min(100, round(float(raw(key)) / (255 if exact else 15) * 100)))
             except (TypeError, ValueError):
                 return None
         state = LIVE_STATES.get(str(r.get("gcode_state", "")).upper()) if r.get("gcode_state") else None
@@ -2216,6 +2223,7 @@ class LiveFeed(threading.Thread):
                 "fan_chamber": None if "chamber" in absent else fan("big_fan2_speed"),
                 "fan_part_raw": raw("cooling_fan_speed"), "fan_aux_raw": None if "aux" in absent else raw("big_fan1_speed"),
                 "fan_chamber_raw": None if "chamber" in absent else raw("big_fan2_speed"), "fans_absent": list(absent),
+                "fan_scale": 255 if exact else 15,           # what the raw numbers count to
                 "stage": stage, "stage_text": "" if stage in (-1, 0, 255) else STAGES.get(stage, f"stage {stage}"),
                 "error": num("print_error", 0), "error_text": error_code_text(num("print_error", 0)),
                 "hms": hms_entries(r.get("hms")), "fault": FAULT_STAGES.get(stage, ""),

@@ -80,6 +80,23 @@ assert a1['fan_part_raw'] == '15', 'the part fan always shows'
 assert mod.NO_FANS == {'030': ('aux', 'chamber'), '039': ('chamber',)}, 'only what is known to be missing is listed'
 print('fans a model does not have are left out: ok')
 
+# the exact fan speeds ("fan_gear": a byte each, part, aux and chamber from the lowest up) are used instead of the 16 steps, which round down
+fans = lambda s: (s['fan_part'], s['fan_aux'], s['fan_chamber'], s['fan_part_raw'], s['fan_aux_raw'], s['fan_chamber_raw'], s['fan_scale'])
+steps = {'cooling_fan_speed': '1', 'big_fan1_speed': '5', 'big_fan2_speed': '10'}
+X2D = '20P00A000000001'
+assert fans(status_for(X2D, steps)) == (7, 33, 67, '1', '5', '10', 15), 'no exact number: the 16 steps'
+assert fans(status_for(X2D, dict(steps, fan_gear=26 | 102 << 8 | 182 << 16))) == (10, 40, 71, '26', '102', '182', 255), 'each fan from its own byte'
+for s_byte, step, pct in ((26, '1', 10), (51, '2', 20), (51, '3', 20), (77, '4', 30), (255, '14', 100), (0, '14', 0)):     # as an X2D sent them
+    s_ = status_for(X2D, {'cooling_fan_speed': step, 'big_fan1_speed': '0', 'big_fan2_speed': '0', 'fan_gear': s_byte})
+    assert s_['fan_part'] == pct, (s_byte, step, s_['fan_part'])
+for bad in (None, True, -1, 'x', 12.5):
+    assert fans(status_for(X2D, dict(steps, fan_gear=bad))) == (7, 33, 67, '1', '5', '10', 15), 'an unreadable exact number is left alone: ' + repr(bad)
+g1 = status_for('03900A000000001', dict(same, fan_gear=0xFFFFFF)); assert (g1['fan_aux'], g1['fan_chamber'], g1['fan_chamber_raw']) == (100, None, None), 'a missing fan stays missing'
+f = mod.LiveFeed({'host': 'x', 'serial': '03900A000000001', 'code': 'x'}, lambda m: None)       # an A1 sends only what changed
+f.absorb({'cooling_fan_speed': '15', 'fan_gear': 255}); f.absorb({'cooling_fan_speed': '14'}); assert f.status()['fan_part'] == 100, 'the exact speed has not changed'
+f.absorb({'fan_gear': 60}); assert f.status()['fan_part'] == 24, 'the exact speed changed, the step not yet'
+print('exact fan speeds are used when the printer reports them: ok')
+
 # speed mode, HMS messages and the faults the printer stops at: what the replay's speed and the big error overlay are made from
 SER = '01P' + '00A000000001'
 for lvl, pct, name in ((1, 50, 'Silent'), (2, 100, 'Standard'), (3, 124, 'Sport'), (4, 166, 'Ludicrous')):

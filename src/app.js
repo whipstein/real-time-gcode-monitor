@@ -2272,13 +2272,13 @@
     $('pChamber').textContent = fmtTemp(st.chamber, st.chamber_target);
     $('pChamber').title = ch ? 'Chamber: ' + Math.round(st.chamber) + ' \u00b0C' + (st.chamber_target > 0 ? ', heating to ' + Math.round(st.chamber_target) + ' \u00b0C' : '') : 'This printer reports no chamber temperature';
     $('pChamber').classList.toggle('heat', ch && heating(st.chamber, st.chamber_target));
-    // a row for each fan; the tooltip has the number the printer actually sent (it counts in 16 steps), to check a reading against the printer
+    // a row for each fan; the tooltip has the number the printer actually sent (0 to 255, or 16 steps when it reports no exact one), to check a reading against the printer
     // the same three rows for every printer (the card never changes shape); a fan the model does not have shows a dash and says so
     const absent = new Set(st.fans_absent || []);
     const fan = (id, key, v, raw, what) => {
       const gone = absent.has(key), ok = !gone && typeof v === 'number';
       $(id).textContent = ok ? v + '%' : '\u2013';
-      $(id).title = gone ? 'This printer has no ' + what.toLowerCase() : ok ? what + ': ' + v + '%' + (raw != null ? ' (the printer sent ' + raw + ' of 15)' : '') : '';
+      $(id).title = gone ? 'This printer has no ' + what.toLowerCase() : ok ? what + ': ' + v + '%' + (raw != null ? ' (the printer sent ' + raw + ' of ' + (st.fan_scale || 15) + ')' : '') : '';
     };
     // the names the printer's own screen gives them (the X2D's change with its air duct mode: heating or cooling)
     const L = st.fan_labels || {}, mode = L.mode ? ' (' + L.mode + ' mode)' : '';

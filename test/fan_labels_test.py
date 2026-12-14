@@ -53,6 +53,9 @@ with sync_playwright() as p:
     assert 'heating mode' in tip, tip
     send(dict(xs, **{'fan_labels': mod.fan_labels('20P00A000000281', 'cooling'), 'airduct': 'cooling', 'fan_part': 33, 'fan_aux': 60, 'fan_chamber': 20, 'fan_right': 40}))
     assert card()[4:8] == ['Part fan=33%', 'Left aux fan=60%', 'Right aux fan=40%', 'Exhaust fan=20%'], card()
+    fan_tip = lambda: ev("()=>document.getElementById('pFanPart').title")
+    send(dict(xs, fan_part=10, fan_part_raw='26', fan_scale=255)); assert card()[4] == 'Part fan=10%' and '(the printer sent 26 of 255)' in fan_tip(), fan_tip()
+    send(dict(xs, fan_part=7, fan_part_raw='1', fan_scale=15)); assert '(the printer sent 1 of 15)' in fan_tip(), fan_tip()
     st = a1.status(); n_x2d = len(card())
     send(dict(st, fan_part=100))
     rows = card()
