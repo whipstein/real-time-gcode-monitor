@@ -198,4 +198,53 @@ assert not by[early['id']].get('sent') and by[old_slice['id']]['sent'][0]['t'] =
     ('the guess is undone', by[early['id']].get('sent'), by[old_slice['id']].get('sent'))
 assert by[old_slice['id']]['sent'][-1]['t'] == T + 4000 and by[right['id']]['sent'][-1]['timed'], 'in time order; the timed move stays'
 print('a send tied to the newest plate: the plate sliced just before it is shown when its time is the printer\'s, nothing when no plate\'s is: ok')
+# ---- the same model sent to both printers (Matt, 15 Dec: an overhang test, 273 layers, grey PETG on the X2D, then orange PLA on the A1). The
+# X2D's Live found the A1's send (the last one) tied to the A1's slice, whose time is not the X2D's, and moved that send to the X2D's slice,
+# without the A1's serial; the A1 then showed the X2D's slice (and its model's shadow in the X2D's colour), and the A1's Live moved it back.
+# Each printer's Live may move only a send to that printer.
+real = mod.import_sent_plates; mod.import_sent_plates = lambda since=0.0: []
+grey = capture('.42215.7', gtext(273, 111, 'grey PETG @ X2D'))
+send_event('Overhang_Test_tomi3d', X2D); grey_sent = time.time()
+orange = capture('.42215.8', gtext(273, 132, 'orange PLA @ A1'))
+send_event('Overhang_Test_tomi3d', A1); orange_sent = time.time()
+drain()
+def overhang(pid, pct, remain, started):
+    page.on_message({'cmd': 'live_select', 'id': pid}); drain()
+    page.pick_worker('Overhang_Test_tomi3d', 273, '', file='Overhang_Test_tomi3d.gcode.3mf', state='running', pct=pct, remain=remain,
+                     speed=1.0, started=started, pid=pid)
+    return [x for x in drain() if x.get('cmd') == 'live_pick_result'][-1]
+for rnd in range(2):                                      # back and forth: each printer keeps its own print
+    res = overhang('p2', 4, 106, grey_sent + 2)
+    assert res['found'] and res['stamp'] == 'k' + str(grey['id']), ('the X2D shows its own slice', rnd, res)
+    res = overhang('p1', 1, 126, orange_sent + 40)
+    assert res['found'] and res['stamp'] == 'k' + str(orange['id']), ('the A1 shows its own slice, not the X2D\'s', rnd, res)
+    by = {x['id']: x for x in mod.list_captures()}
+    assert mod.sent_to(by[orange['id']]) == {A1.upper()} and mod.sent_to(by[grey['id']]) == {X2D.upper()}, \
+        ('neither send moved', by[orange['id']].get('sent'), by[grey['id']].get('sent'))
+    assert [x['dev'] for x in by[grey['id']]['sent']] == [X2D], ('the A1\'s send is not on the X2D\'s slice', by[grey['id']]['sent'])
+assert mod.current_capture(dev=A1)['id'] == orange['id'] and mod.current_capture(dev=X2D)['id'] == grey['id']
+assert mod.retie_sent(by[grey['id']], 273, 'running', 'Overhang_Test_tomi3d', out=(str(orange['id']),), dev=X2D) is False, \
+    'the X2D\'s print does not take the A1\'s send, even when the A1\'s slice does not fit the X2D\'s time'
+# a pick asked for one printer runs for that printer even when another was picked before it ran
+page.on_message({'cmd': 'live_select', 'id': 'p1'}); drain()
+page.pick_worker('Overhang_Test_tomi3d', 273, '', state='running', pct=4, remain=106, speed=1.0, started=grey_sent + 2, pid='p2')
+res = [x for x in drain() if x.get('cmd') == 'live_pick_result'][-1]
+assert res['stamp'] == 'k' + str(grey['id']) and mod.sent_to(next(x for x in mod.list_captures() if x['id'] == orange['id'])) == {A1.upper()}, res
+# a printer's own send still moves to the slice its job shows, and stays that printer's
+wrong = capture('.42215.9', gtext(273, 300, 'orange PLA, other settings'))
+send_event('Overhang_Test_tomi3d', A1)                   # tied to the newest slice, which the A1's time rules out
+mm = mod._bare(next(x for x in mod.list_captures() if x['id'] == wrong['id']))      # and the X2D was sent that slice too, after it
+mm['sent'] = mm['sent'] + [{'t': time.time() + 1, 'source': 'print_job', 'job': 'Overhang_Test_tomi3d', 'dev': X2D}]; mod._write_meta(mm)
+by = {x['id']: x for x in mod.list_captures()}
+assert mod.retie_sent(by[orange['id']], 273, 'running', 'Overhang_Test_tomi3d', out=(str(wrong['id']),), dev=X2D) is False, 'not by the X2D'
+assert mod.retie_sent(by[orange['id']], 273, 'running', 'Overhang_Test_tomi3d', out=(str(wrong['id']),), dev=A1) is True, 'by the A1'
+by = {x['id']: x for x in mod.list_captures()}
+assert [x['dev'] for x in by[wrong['id']]['sent']] == [X2D], ('the A1\'s mark left that slice, the X2D\'s stayed', by[wrong['id']]['sent'])
+assert by[orange['id']]['sent'][-1]['source'] == "printer's job" and by[orange['id']]['sent'][-1].get('dev') == A1, \
+    ('moved, with the A1\'s serial', by[orange['id']]['sent'])
+assert [x['dev'] for x in by[grey['id']]['sent']] == [X2D], 'the X2D\'s send untouched'
+report = mod.report_text(page)
+assert 'Overhang_Test_tomi3d' in report and A1 not in report and X2D not in report, 'the report lists the sends, serials masked'
+mod.import_sent_plates = real
+print('the same model sent to both printers: each printer\'s Live keeps its own send and slice: ok')
 print('two printers: all ok')

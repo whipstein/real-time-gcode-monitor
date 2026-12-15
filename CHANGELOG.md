@@ -14,6 +14,7 @@
 - The last 6 prints of each printer are kept after they are learned from (the reports and the G-code, compressed), to check changes to the timing against real prints (`tools/replay_kept.js`)
 - The Cam view, moved the way you like it, can be saved as Mine (Shift-click Mine); it comes back with the camera's lens, and Cam still goes to where the camera is
 - Fan speeds on the printer card are the printer's exact ones, so a fan set to 10%, 20% or 30% shows 10%, 20% or 30% (it was read from the printer's 16 steps, which round down: 7%, 13-20%, 27%), and a fan that is off after a failed print no longer shows as running
+- The same model printed on two printers at once: each printer now keeps its own slice. Following one printer could take the other printer's send of the same model (as many layers, another printer's time), so the other printer then showed this one's slice, and the model's shadow came in this printer's filament colour
 
 ## v2.0.0 (2026-12-01)
 - New name: Real-time G-code Monitor, an independent continuation of NickChung's Real G-code Playback. The tab (Playback), the capture step in process presets and the plugin files keep their names, so saved printers, learned timing and settings carry over

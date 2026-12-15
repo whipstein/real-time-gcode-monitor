@@ -19773,7 +19773,9 @@ def _pid(value):
 
 
 _LIVE_JOB = {"time": 0.0, "job": "", "file": "", "total": 0, "fit": "", "origin": ""}      # the printer's job the last time the tab looked for its slice
-_SENT_EVENTS = []                  # (time, source, the job's name, the slice it was tied to, why): what each print or send job was tied to
+_SENT_EVENTS = []                  # (time, source, the job's name, the slice it was tied to, why, the printer's serial): what each print or send
+                                   # job was tied to. A move by the printer's job ("printer") carries the serial of the send it moved: with two
+                                   # printers busy, each printer's sends are its own (retie_sent)
 
 
 def _write_meta(meta):
@@ -19811,7 +19813,8 @@ def tag_sent(event_name, source="", imported=0, prefer=None, dev=""):
             # printer's print: the tab then looks for the printer's job by its layer count instead.
             where = ", ".join(_mask(d) for d in sorted(to)) or "a printer"
             _SENT_EVENTS.append((time.time(), str(source)[:20], str(event_name)[:200], "-",
-                                 f"not tied: no saved slice is named like the job, and the newest ({newest['id']}) was already sent to {where}; to printer {_mask(dev)}"))
+                                 f"not tied: no saved slice is named like the job, and the newest ({newest['id']}) was already sent to {where}; to printer {_mask(dev)}",
+                                 _dev(dev)))
             del _SENT_EVENTS[:-8]
             return None
         chosen = newest
@@ -19820,7 +19823,7 @@ def tag_sent(event_name, source="", imported=0, prefer=None, dev=""):
     meta = _bare(chosen)
     meta["sent"] = list(meta.get("sent") or [])[-4:] + [{"t": time.time(), "source": str(source)[:30], "job": str(event_name)[:200], "dev": str(dev or "")[:40]}]
     _write_meta(meta)
-    _SENT_EVENTS.append((time.time(), str(source)[:20], str(event_name)[:200], str(meta["id"]), how + (f"; to printer {_mask(dev)}" if dev else "")))
+    _SENT_EVENTS.append((time.time(), str(source)[:20], str(event_name)[:200], str(meta["id"]), how + (f"; to printer {_mask(dev)}" if dev else ""), _dev(dev)))
     del _SENT_EVENTS[:-8]
     return meta
 
@@ -19869,25 +19872,35 @@ def tie_send_to(plate, tied, mark, total):
                  why=f"the printer's print has {total} layers and this plate's time, as this plate has; the send was first tied to slice {tied['id']}")
     meta["sent"] = list(meta.get("sent") or [])[-4:] + [moved]
     _write_meta(meta)
-    _SENT_EVENTS.append((time.time(), "printer", str(mark.get("job") or "")[:90], str(plate["id"]), moved["why"]))
+    _SENT_EVENTS.append((time.time(), "printer", str(mark.get("job") or "")[:90], str(plate["id"]), moved["why"], _dev(mark.get("dev"))))
     del _SENT_EVENTS[:-8]
     return next((m for m in list_captures() if str(m["id"]) == str(plate["id"])), plate)
 
 
-def retie_sent(best, total, state="", job="", out=(), exact=False):
+def _sends_for(dev):
+    """The remembered sends (and the moves of them) that may be the print of the printer with serial `dev`: those sent to it, and those
+    OrcaSlicer did not name a printer for. All of them when `dev` is not known."""
+    return [r for r in _SENT_EVENTS if not dev or not r[5] or r[5] == _dev(dev)]
+
+
+def retie_sent(best, total, state="", job="", out=(), exact=False, dev=None):
     """A print was sent from OrcaSlicer a short while ago, and the printer is on a job whose layer count is `best`'s but not that of
     the slice the send was tied to, or is that of it too but the printer's time rules it out (`out`: the slices that time ruled out).
     (A plate file's G-code is no slice, and a job's name says no plate, so such a send was tied to the newest slice, whichever plate
     that was.) The send was `best`: tie it there. `exact`: `best` is known to hold the G-code of the send's plate file, so the layer counts
-    are no evidence either way. -> True when it was moved."""
+    are no evidence either way. `dev`: the serial of the printer whose job this is. Only a send to that printer is moved: with two printers
+    busy, the other printer's send is its own print (the same model sent to both, say, as many layers but another printer's time), and moving
+    it here would show this printer's slice on the other one too. -> True when it was moved."""
     if best is None or best.get("id") == "legacy" or total <= 0 or state not in _RETIE_STATES:
         return False
-    sends = [r for r in _SENT_EVENTS if r[1] != "printer"]
+    mine = _sends_for(dev)
+    sends = [r for r in mine if r[1] != "printer"]
     if not sends or time.time() - sends[-1][0] > RETIE_WINDOW:
         return False
-    cid = str(_SENT_EVENTS[-1][3])                       # what the send is tied to now
+    cid = str(mine[-1][3])                               # what the send is tied to now
     if str(best["id"]) == cid:
         return False
+    sent_dev = sends[-1][5]                              # the printer the send went to ("" when OrcaSlicer did not say)
     counts = lambda m: {m.get("layers"), m.get("layers_declared")} - {None}
     tied = next((m for m in list_captures() if str(m["id"]) == cid), None)
     if not exact and (total not in counts(best) or (tied is not None and total in counts(tied) and cid not in {str(o) for o in out})):
@@ -19895,13 +19908,17 @@ def retie_sent(best, total, state="", job="", out=(), exact=False):
     carried = ""
     if tied is not None and tied["id"] != "legacy":      # the slice it was wrongly tied to is not "sent" any more
         marks = list(tied.get("sent") or [])
-        if marks and float(marks[-1].get("t") or 0) >= sends[-1][0] - 2.0:
-            carried = str(marks[-1].get("model") or "")  # the project kept when it was sent is the print's, whichever slice it was tied to
+        # this send's mark: the newest one made since the send, to the same printer (the slice may also carry the other printer's send)
+        ours = [i for i, x in enumerate(marks) if float(x.get("t") or 0) >= sends[-1][0] - 2.0 and _dev(x.get("dev")) == sent_dev]
+        if ours:
+            carried = str(marks[ours[-1]].get("model") or "")    # the project kept when it was sent is the print's, whichever slice it was tied to
             gone = _bare(tied)
-            gone["sent"] = marks[:-1]
+            gone["sent"] = marks[:ours[-1]] + marks[ours[-1] + 1:]
             _write_meta(gone)
     meta = _bare(best)
     mark = {"t": time.time(), "source": "printer's job", "job": str(sends[-1][2])[:200]}
+    if sent_dev:
+        mark["dev"] = sent_dev                           # still that printer's send: its print, not the other printer's
     if carried:
         mark["model"] = carried
     meta["sent"] = list(meta.get("sent") or [])[-4:] + [mark]
@@ -19911,7 +19928,8 @@ def retie_sent(best, total, state="", job="", out=(), exact=False):
                          f"its G-code is what the send's plate file holds; the send was first tied to slice {cid}" if exact else
                          f"the printer's job has {total} layers, as this slice has"
                          + (f"; so has slice {cid}, which the send was first tied to, but the printer's percent and minutes left do not fit it"
-                            if ruled_out else f"; slice {cid}, which the send was first tied to, has {(tied or {}).get('layers', '?')}")))
+                            if ruled_out else f"; slice {cid}, which the send was first tied to, has {(tied or {}).get('layers', '?')}"),
+                         sent_dev))
     del _SENT_EVENTS[:-8]
     return True
 
@@ -20956,7 +20974,7 @@ def foreign_print(meta, job, file, dev="", started=0.0):
     if started > 0:
         around = lambda m: any(here(x) and started - REC_SENT_BEFORE_S <= float(x.get("t") or 0) <= started + 120.0 for x in m.get("sent") or [])
         return not around(meta) and not any(around(m) for m in list_captures())
-    sends = [r for r in _SENT_EVENTS if r[1] != "printer"]
+    sends = [r for r in _sends_for(dev) if r[1] != "printer"]
     if sends and time.time() - sends[-1][0] <= RETIE_WINDOW:
         return False                                     # OrcaSlicer sent a print a short while ago: that is the job (retie_sent moves its tie)
     return not named and not any(here(x) for x in marks)
@@ -25091,7 +25109,7 @@ class PlaybackPage(orca.pages.PagesPluginCapabilityBase):
         try:
             worker.join(300.0)
             meta = next((m for m in list_captures() if plates and str(m["id"]) == str(plates[0])), None)
-            if meta is not None and retie_sent(meta, int(meta.get("layers") or 0), "running", job, exact=True):
+            if meta is not None and retie_sent(meta, int(meta.get("layers") or 0), "running", job, exact=True, dev=dev):
                 self.post({"cmd": "print_sent", "id": str(meta["id"]), "name": meta.get("name", ""), "dev": dev,
                            "when": when_text(meta.get("time") or time.time()), "layers": meta.get("layers")})
         except Exception:
@@ -25282,8 +25300,16 @@ class PlaybackPage(orca.pages.PagesPluginCapabilityBase):
         except Exception:
             return ""
 
+    def serial_of(self, pid):
+        """The serial of the printer the tab names `pid` ('p1' ...), "" when there is no such printer."""
+        try:
+            printers, _ = printers_of(self.config_dict().get(LIVE_KEY))
+            return next((p.get("serial", "") for p in printers if pid and p["id"] == pid), "")
+        except Exception:
+            return ""
+
     def pick_worker(self, job, total, have, file="", state="", pct=-1.0, remain=-1.0, speed=0.0, origin="", started=0.0, pid=""):
-        dev = self.active_serial()
+        dev = self.serial_of(pid) or self.active_serial()     # the printer the tab asked for (another may have been picked since it asked)
         try:
             _LIVE_JOB.update(time=time.time(), job=job, file=file, total=total, fit="", origin=origin)
             note = {}
@@ -25327,7 +25353,7 @@ class PlaybackPage(orca.pages.PagesPluginCapabilityBase):
             exact = ident is not None and str(best["id"]) == str(ident["id"])
             misfit = total > 0 and not exact and capture_misfit(best, pct, remain, speed)
             note["misfit"] = misfit
-            retied = False if misfit else retie_sent(best, total, state, job, note.get("out") or (), exact=exact)   # a send from a plate file was tied to the newest slice: it is this one
+            retied = False if misfit else retie_sent(best, total, state, job, note.get("out") or (), exact=exact, dev=dev)   # a send from a plate file was tied to the newest slice: it is this one
             if exact and not retied and float(best.get("send_mtime") or 0) > _last_sent(best):
                 best = mark_sent_from_file(best, job)                    # (the plugin was restarted since the send: no memory of it, the file says it)
                 retied = True
@@ -25575,7 +25601,7 @@ def report_text(page):
         out.append(f"-- when a print was last sent ({max(0, time.time() - _SENT_LOG['time']):.0f} s ago): {_SENT_LOG['line']}")
     out.append("-- prints sent (newest last): the job's name, the slice it was tied to, and why")
     out.extend([f"  {time.strftime('%H:%M:%S', time.localtime(when))}  {src or 'job'}  \"{name[:110]}\"  ->  slice {cid}: {how}"
-                for when, src, name, cid, how in _SENT_EVENTS] or ["  (none yet)"])
+                for when, src, name, cid, how, _ in _SENT_EVENTS] or ["  (none yet)"])
     out.append("-- plate G-code in OrcaSlicer's temp folder (a plate file that is sent has its G-code there, not from a slice)")
     out.extend(temp_plate_report())
     out.append("-- what OrcaSlicer keeps in its temp folder")
