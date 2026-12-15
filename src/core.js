@@ -724,23 +724,31 @@
         .filter(p => p.length === 2 && isFinite(p[0]) && isFinite(p[1]));
       if (pts.length >= 3) poly = pts;
     }
-    // bounding box of extrusions as the fallback (and to frame the camera)
-    let minX = 1e9, minY = 1e9, minZ = 1e9, maxX = -1e9, maxY = -1e9, maxZ = -1e9;
-    const P = job.pts, F = job.flags;
-    for (let k = 0; k < job.moves; k++) {
-      if (!(F[k] & FL_EXTRUDE) || (F[k] & FL_SKIP)) continue;
-      for (const q of [k, k + 1]) {
-        const xx = P[q * 3], yy = P[q * 3 + 1], zz = P[q * 3 + 2];
-        if (xx < minX) minX = xx; if (xx > maxX) maxX = xx;
-        if (yy < minY) minY = yy; if (yy > maxY) maxY = yy;
-        if (zz < minZ) minZ = zz; if (zz > maxZ) maxZ = zz;
+    // Bounding boxes of the extrusions: of everything (the bed when the G-code does not say its size) and of the print itself (model: what the
+    // camera frames and keeps clear of the camera picture). The print's box leaves out the start G-code: an A1 draws a purge line along the
+    // front edge of the bed before the print, which made the box reach the front of the bed, so the views were centred in front of the print
+    // and the print was moved far over to make room for the picture (Matt, 15 Dec: only the A1's view shifted). (All of it when nothing else is drawn.)
+    const P = job.pts, F = job.flags, L = job.layers || [];
+    const body = L.length && L[0].start ? L.find((l) => !l.start) : null;
+    const boxOf = (k0) => {
+      const b = { minX: 1e9, minY: 1e9, minZ: 1e9, maxX: -1e9, maxY: -1e9, maxZ: -1e9 };
+      for (let k = k0; k < job.moves; k++) {
+        if (!(F[k] & FL_EXTRUDE) || (F[k] & FL_SKIP)) continue;
+        for (const q of [k, k + 1]) {
+          const xx = P[q * 3], yy = P[q * 3 + 1], zz = P[q * 3 + 2];
+          if (xx < b.minX) b.minX = xx; if (xx > b.maxX) b.maxX = xx;
+          if (yy < b.minY) b.minY = yy; if (yy > b.maxY) b.maxY = yy;
+          if (zz < b.minZ) b.minZ = zz; if (zz > b.maxZ) b.maxZ = zz;
+        }
       }
-    }
-    if (minX > maxX) { minX = minY = minZ = 0; maxX = maxY = 100; maxZ = 1; }
+      return b.minX > b.maxX ? null : b;
+    };
+    const all = boxOf(0) || { minX: 0, minY: 0, minZ: 0, maxX: 100, maxY: 100, maxZ: 1 };
+    const { minX, minY, minZ, maxX, maxY, maxZ } = (body && body.first > 0 && boxOf(body.first)) || all;
     if (!poly) {
       const pad = 10;
-      poly = [[Math.floor(minX - pad), Math.floor(minY - pad)], [Math.ceil(maxX + pad), Math.floor(minY - pad)],
-              [Math.ceil(maxX + pad), Math.ceil(maxY + pad)], [Math.floor(minX - pad), Math.ceil(maxY + pad)]];
+      poly = [[Math.floor(all.minX - pad), Math.floor(all.minY - pad)], [Math.ceil(all.maxX + pad), Math.floor(all.minY - pad)],
+              [Math.ceil(all.maxX + pad), Math.ceil(all.maxY + pad)], [Math.floor(all.minX - pad), Math.ceil(all.maxY + pad)]];
     }
     let bx0 = 1e9, by0 = 1e9, bx1 = -1e9, by1 = -1e9;
     for (const p of poly) { bx0 = Math.min(bx0, p[0]); by0 = Math.min(by0, p[1]); bx1 = Math.max(bx1, p[0]); by1 = Math.max(by1, p[1]); }

@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- A1: the views frame the print itself, and the print is moved over for the camera picture only as far as the print needs: the purge line the A1 draws along the front edge of the bed before every print was taken for part of the print, so the A1's views were centred in front of it and the print was pushed far over for the picture
 - The G-code the tab shows is read from the plugin's local server instead of being sent through OrcaSlicer's page messages, so a large print no longer stays in the web view's memory each time it is loaded (if the tab cannot read the local server, it is sent the old way, and the problem report says why)
 - Prints sent from Bambu Studio, Bambu Handy or Bambu's cloud: Live reads the print's G-code from the printer's own copy, wherever the printer keeps it and however it spells its name, and looks again when the printer writes it only after the print has started; the last print sent from OrcaSlicer (or another slice with the same number of layers) is no longer replayed in its place: the printer's start time shows OrcaSlicer did not send it; background learning reads the printer's copy for such prints too
 - Switching printers: each printer keeps its own view (the angle and zoom it was left at), and a printer picked again shows its print straight away, where it was left, instead of loading and reading it again (Live then only checks it is still the print on the printer)
