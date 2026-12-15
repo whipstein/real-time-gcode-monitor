@@ -20502,14 +20502,20 @@ def import_sent_plates(since=0.0):
     return ids
 
 
-def identified_send(metas, total, pct=-1, remain=-1, speed=0.0, dev=None):
+SENT_AFTER_START_S = 120.0           # a send this long after a print started (the printer's clock against the Mac's) is not that print
+
+
+def identified_send(metas, total, pct=-1, remain=-1, speed=0.0, dev=None, started=0.0):
     """Of the slices that are the G-code of a plate file a send wrote, the one sent last that is the printer's: its layer count is the
-    printer's and its timeline does not contradict the printer's percent and minutes left. None when there is none."""
+    printer's and its timeline does not contradict the printer's percent and minutes left, and (`started`: when the printer's print started)
+    it was not sent after the print had started. None when there is none."""
     best = None
     for m in metas:
         sent = float(m.get("send_mtime") or 0)
         if sent <= 0 or m.get("id") == "legacy" or elsewhere(m, dev):        # (a plate sent to the other printer is not this one's print)
             continue
+        if started > 0 and sent > started + SENT_AFTER_START_S:
+            continue        # sent after this print had started: another printer's print (the same model on both, its send's printer not known)
         if total > 0 and total not in ({m.get("layers"), m.get("layers_declared")} - {None}):
             continue
         if total > 0 and capture_misfit(m, pct, remain, speed):
@@ -21747,7 +21753,7 @@ def match_recording(serial, job, total, pct=-1, remain=-1, speed=0.0, start=0.0,
             last = max(sends, key=lambda row: row[0])[1]
             if total in ({last.get("layers"), last.get("layers_declared")} - {None}):
                 return _clean_cid(last["id"]), ""
-    ident = identified_send(metas, total, pct, remain, speed, dev=serial)
+    ident = identified_send(metas, total, pct, remain, speed, dev=serial, started=start)
     best, why = pick_capture(metas, job, total, pct, remain, {}, prefer=ident, dev=serial)
     if best is None:
         return None, why or "no saved slice fits"
@@ -25371,7 +25377,7 @@ class PlaybackPage(orca.pages.PagesPluginCapabilityBase):
             try:                                      # the plate file a send wrote holds the print's G-code: the plate is that one, not another of the project
                 if import_sent_plates():
                     metas = list_captures()
-                ident = identified_send(metas, total, pct, remain, speed, dev=dev)
+                ident = identified_send(metas, total, pct, remain, speed, dev=dev, started=started)
             except Exception as exc:
                 import_note(f"a look at the plate files of sends failed ({type(exc).__name__}: {str(exc)[:100]})")
             own = None if ident is not None else printer_copy(metas, job, file, total, pct, remain, speed)    # read from the printer's own file before

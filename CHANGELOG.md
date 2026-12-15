@@ -17,6 +17,7 @@
 - The same model printed on two printers at once: each printer now keeps its own slice. Following one printer could take the other printer's send of the same model (as many layers, another printer's time), so the other printer then showed this one's slice, and the model's shadow came in this printer's filament colour
 - Switching printers puts each printer's view back exactly as you left it. It moved over (to the left, say) at every switch: the A1's bed slides with its print, Live moves the print on while the other printer is shown, and the room made for the camera picture was worked out again before the printer card was up
 - The printer card has a button for each printer (with two or more), the one followed outlined: press one to follow that printer
+- A printer no longer shows a print sent to another printer after its own print had started (the same model on both: the plate sent second was taken as the first printer's when that send's printer was not known)
 
 ## v2.0.0 (2026-12-01)
 - New name: Real-time G-code Monitor, an independent continuation of NickChung's Real G-code Playback. The tab (Playback), the capture step in process presets and the plugin files keep their names, so saved printers, learned timing and settings carry over

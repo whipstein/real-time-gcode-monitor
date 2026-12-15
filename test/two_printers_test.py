@@ -245,6 +245,26 @@ assert by[orange['id']]['sent'][-1]['source'] == "printer's job" and by[orange['
 assert [x['dev'] for x in by[grey['id']]['sent']] == [X2D], 'the X2D\'s send untouched'
 report = mod.report_text(page)
 assert 'Overhang_Test_tomi3d' in report and A1 not in report and X2D not in report, 'the report lists the sends, serials masked'
+# ---- Matt's records after build 91 (15 Dec): the A1's send had been moved without its serial, and both slices are the G-code of their send's plate
+# file. The X2D's Live took the A1's slice as "identified" by its plate file: the newest such, not known to be another printer's, as many layers,
+# and at 43% both slices' times fit. But it was sent two minutes after the X2D's print had started: it cannot be that print.
+now = time.time()
+for meta, t, marks in ((grey, now - 300, [{'t': now - 300, 'source': 'print_job', 'job': 'Overhang_Test_tomi3d', 'dev': X2D}]),
+                       (orange, now - 150, [{'t': now - 100, 'source': "printer's job", 'job': 'Overhang_Test_tomi3d'}])):       # (no serial: the damage)
+    mm = mod._bare(next(x for x in mod.list_captures() if x['id'] == meta['id'])); mm['send_mtime'] = t - 1; mm['sent'] = marks; mod._write_meta(mm)
+by = {x['id']: x for x in mod.list_captures()}
+assert not mod.capture_misfit(by[orange['id']], 43, 63, 1.0) and not mod.capture_misfit(by[grey['id']], 43, 63, 1.0), 'both fit the X2D\'s time'
+assert mod.identified_send(mod.list_captures(), 273, 43, 63, 1.0, dev=X2D)['id'] == orange['id'], 'without the start time: the newest plate (as before)'
+assert mod.identified_send(mod.list_captures(), 273, 43, 63, 1.0, dev=X2D, started=now - 298)['id'] == grey['id'], 'sent after the X2D started: not its print'
+assert mod.identified_send(mod.list_captures(), 273, 43, 63, 1.0, dev=X2D, started=now - 140)['id'] == orange['id'], 'sent before it started: may be'
+page.on_message({'cmd': 'live_select', 'id': 'p2'}); drain()
+page.pick_worker('Overhang_Test_tomi3d', 273, 'k' + str(orange['id']), state='running', pct=43, remain=63, speed=1.0, started=now - 298, pid='p2')
+res = [x for x in drain() if x.get('cmd') == 'live_pick_result'][-1]
+assert res['found'] and res['stamp'] == 'k' + str(grey['id']) and not res['same'], ('the X2D shows its own slice, not the A1\'s it was showing', res)
+page.on_message({'cmd': 'live_select', 'id': 'p1'}); drain()
+page.pick_worker('Overhang_Test_tomi3d', 273, '', state='running', pct=43, remain=75, speed=1.0, started=now - 148, pid='p1')
+res = [x for x in drain() if x.get('cmd') == 'live_pick_result'][-1]
+assert res['found'] and res['stamp'] == 'k' + str(orange['id']), ('and the A1 its own', res)
 mod.import_sent_plates = real
 print('the same model sent to both printers: each printer\'s Live keeps its own send and slice: ok')
 print('two printers: all ok')
