@@ -70,6 +70,13 @@ with sync_playwright() as p:
     assert not shown(14), 'cleaning the nozzle: the printer is not changing filament any more'
     assert not shown(13), 'nor while homing'
     assert shown(4), 'and back when it changes filament again'
+    # Live looks for the print again (another job) and the plugin answers before the next frame: the card comes back. (It stayed hidden: the
+    # look hid it without letting it go, so the frames that followed took it as still shown. Whether a frame came in between was luck.)
+    ev("([s, r])=>{ PlaybackApp.onHostMessage(s); PlaybackApp.onHostMessage(r); }",
+       [dict(hold, stage=4, stage_text='x', task='72'), dict(cmd='live_pick_result', found=True, same=True, stamp='kT', name='b', layers=0)])
+    assert any(m.get('cmd') == 'live_pick' and m.get('have') == 'kT' for m in sent[-3:]), ('Live looked again', sent[-3:])
+    pg.wait_for_timeout(300)
+    assert card()['hidden'] is False and ev("()=>PlaybackApp.live.blank") is None, ('a look that ends at once: the card is back', card())
     ev("()=>PlaybackApp.liveSet(false)"); pg.wait_for_timeout(250)
     ev("t=>PlaybackApp.seek(t)", at); pg.wait_for_timeout(250)
     assert card()['hidden'] is False, 'Live off: the replay alone decides'

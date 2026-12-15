@@ -2422,6 +2422,7 @@
         : msg.loading ? what + ': ' + (msg.name || 'its slice') + '.'
         : what + ': ' + (msg.reason || 'no saved slice is this print') + '.';
       $('hud').hidden = true; $('legend').hidden = true; $('chg').hidden = true;
+      chgShown = null;                                   // (the change card comes back with the print, however soon: it is shown afresh)
     } else if (job) { $('hud').hidden = false; $('legend').hidden = false; }
     dirty = true; renderLiveBadge(); liveLearningSay();      // (learning stops while nothing is shown, and starts again with the print)
   }
