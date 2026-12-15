@@ -19,6 +19,8 @@
 - The printer card has a button for each printer (with two or more), the one followed outlined: press one to follow that printer
 - A printer no longer shows a print sent to another printer after its own print had started (the same model on both: the plate sent second was taken as the first printer's when that send's printer was not known)
 - The filament change card no longer stays hidden after Live looks for the printer's print and finds it at once (it came back only at the next change)
+- **Don't learn from this print**, on the printer card: a print whose times are not the printer's usual (an object failed, say) teaches the learned timing nothing. What it taught so far is taken back, and its recording is not learned from in the background
+- A printer picked again after its print had finished no longer shows the other printer's print of the same model
 
 ## v2.0.0 (2026-12-01)
 - New name: Real-time G-code Monitor, an independent continuation of NickChung's Real G-code Playback. The tab (Playback), the capture step in process presets and the plugin files keep their names, so saved printers, learned timing and settings carry over

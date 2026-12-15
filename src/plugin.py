@@ -158,7 +158,7 @@ def note_save(text):
 
 
 DEFAULT_PREFS = {"speed": 10, "color": "feature", "travel": False, "layerOnly": False, "follow": False,
-                 "motion": "auto", "lines": "fat", "timing": "aligned", "head": True, "gantry": True, "shade": "tube", "flags": {}, "pauseOnLeave": True, "pip": {}, "fixed": False, "printerCard": True, "shadow": False, "swapMouse": False, "drag": {}, "reverseWheel": False, "aa": "browser", "soften": False, "softenMode": "off", "dbgDir": "", "learn": True, "timeModel": {}, "pastLook": "ghost", "timeShow": "elapsed", "view": {}, "viewDefault": "iso", "camView": {}, "camViewBy": {}, "learnBackground": True, "viewBy": {}}
+                 "motion": "auto", "lines": "fat", "timing": "aligned", "head": True, "gantry": True, "shade": "tube", "flags": {}, "pauseOnLeave": True, "pip": {}, "fixed": False, "printerCard": True, "shadow": False, "swapMouse": False, "drag": {}, "reverseWheel": False, "aa": "browser", "soften": False, "softenMode": "off", "dbgDir": "", "learn": True, "timeModel": {}, "pastLook": "ghost", "timeShow": "elapsed", "view": {}, "viewDefault": "iso", "camView": {}, "camViewBy": {}, "learnBackground": True, "viewBy": {}, "learnSkip": {}}
 
 SETUP_HINT = {
     "title": "One-time setup for automatic loading",
@@ -1180,8 +1180,11 @@ SENT_AFTER_START_S = 120.0           # a send this long after a print started (t
 def identified_send(metas, total, pct=-1, remain=-1, speed=0.0, dev=None, started=0.0):
     """Of the slices that are the G-code of a plate file a send wrote, the one sent last that is the printer's: its layer count is the
     printer's and its timeline does not contradict the printer's percent and minutes left, and (`started`: when the printer's print started)
-    it was not sent after the print had started. None when there is none."""
-    best = None
+    it was not sent after the print had started. One sent to this printer (`dev`, as OrcaSlicer said) comes before one whose printer is not
+    known, however new: with two printers on the same model, the other printer's plate may have lost its printer (moved under build 91), and
+    once a print has finished the printer may not say when it started (Matt's X2D, 15 Dec, picked again after its print: the A1's plate).
+    None when there is none."""
+    best, named = None, None
     for m in metas:
         sent = float(m.get("send_mtime") or 0)
         if sent <= 0 or m.get("id") == "legacy" or elsewhere(m, dev):        # (a plate sent to the other printer is not this one's print)
@@ -1194,7 +1197,9 @@ def identified_send(metas, total, pct=-1, remain=-1, speed=0.0, dev=None, starte
             continue
         if best is None or sent > best[0]:
             best = (sent, m)
-    return best[1] if best else None
+        if dev and _dev(dev) in sent_to(m) and (named is None or sent > named[0]):
+            named = (sent, m)
+    return named[1] if named else best[1] if best else None
 
 
 def temp_plate_report():
@@ -2405,6 +2410,7 @@ def rec_same_print(meta, st, now):
     return a <= 0 or b <= 0 or a == b
 
 
+REC_IGNORED = "you chose not to learn from it"     # (an object failed, say: its timing would teach the wrong thing)
 REC_SENT_BEFORE_S = 1800.0          # a slice sent to the printer this long before a recorded print started may be that print
 
 
@@ -2779,6 +2785,16 @@ class Recorder:
                 except (OSError, ValueError):
                     pass
 
+    def ignore(self):
+        """The tab was told not to learn from the print being recorded (an object failed, say): its recording is not learned from in the
+        background, nor kept to check the timing against. -> True when a print was being recorded."""
+        with self.lock:
+            if self.rec is None:
+                return False
+            self.rec["ignore"] = True
+            self._write_meta()
+            return True
+
     def describe(self):
         with self.lock:
             own = self.feed is not None and self.feed.is_alive()
@@ -2788,7 +2804,8 @@ class Recorder:
             if rec:
                 text += f"; recording \"{rec.get('job', '')[:60]}\" since {time.strftime('%H:%M', time.localtime(rec['start']))}, {rec['rows']} rows" \
                         + (f" ({rec['fg_rows']} while the tab learned live)" if rec.get("fg_rows") else "") \
-                        + (f", slice {rec['cid']}" if rec.get("cid") else f", no slice yet ({rec['why']})" if rec.get("why") else "")
+                        + (f", slice {rec['cid']}" if rec.get("cid") else f", no slice yet ({rec['why']})" if rec.get("why") else "") \
+                        + (", not to be learned from (chosen in the tab)" if rec.get("ignore") else "")
             return text
 
 
@@ -5322,6 +5339,9 @@ class PlaybackPage(orca.pages.PagesPluginCapabilityBase):
                 if not meta.get("end"):
                     open_n += 1
                     continue
+                if meta.get("ignore"):
+                    self.rec_finish(meta, "skipped", REC_IGNORED)
+                    continue
                 live_rows = int(meta.get("rows") or 0) - int(meta.get("fg_rows") or 0)
                 if live_rows < REC_MIN_ROWS:
                     self.rec_finish(meta, "skipped", "learned live in the tab" if meta.get("fg_rows") else "too short to learn from")
@@ -5537,6 +5557,10 @@ class PlaybackPage(orca.pages.PagesPluginCapabilityBase):
                 threading.Thread(target=self.rec_done, args=(msg,), daemon=True, name="playback-rec-done").start()
             elif cmd == "live_learning":                   # the tab learns from the print it follows live itself (or no longer does)
                 self.fg_learning = bool(msg.get("on"))
+            elif cmd == "learn_ignore":                    # not to be learned from: the print a printer is on now (the button on the printer card)
+                rec = getattr(self, "recorders", {}).get(_pid(msg.get("printer")))      # (not under bg_lock: that can be held while feeds stop)
+                marked = rec.ignore() if rec is not None else False             # (a small file written, under the recorder's own lock)
+                self.post({"cmd": "learn_ignored", "printer": _pid(msg.get("printer")), "recording": marked})
             elif cmd == "live_settings_get":
                 self.post(self.live_settings())
             elif cmd == "live_settings_save":

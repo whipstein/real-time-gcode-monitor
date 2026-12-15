@@ -335,6 +335,10 @@ kbd { font: 10.5px var(--mono); background: var(--surface-2); border-radius: 4px
 /* with two printers or more, the card's heading is a button for each: the one followed is outlined, a press follows another */
 #prnBtns { display: flex; flex-wrap: wrap; gap: 4px; }
 #prnBtns[hidden] { display: none; }
+/* not learning from the print followed (an object failed, say): always there, so the card keeps its shape; greyed out when there is nothing to learn from */
+#learnSkip { display: block; width: 100%; margin-top: 7px; padding: 3px 8px; font-size: 11.5px; background: transparent; border: 1px solid var(--border);
+             color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#learnSkip.on { color: var(--warn); border-color: var(--warn); background: color-mix(in srgb, var(--warn) 12%, transparent); }
 #prnBtns button { flex: 0 1 auto; min-width: 0; max-width: 100%; padding: 2px 9px; font-size: 11.5px; font-weight: 600; background: transparent;
                   border: 1px solid var(--border); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #prnBtns button.on { color: var(--fg); border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
@@ -464,6 +468,7 @@ html.dragging, html.dragging * { user-select: none !important; -webkit-user-sele
         <tr id="rLineRow"><td>Line no.</td><td class="v" id="rLine">&ndash;</td></tr>
       </table>
       <svg id="rSpark" viewBox="0 0 216 30" preserveAspectRatio="none" role="img" aria-label="Replay speed multiplier over the last ten minutes"><title id="rSparkT">The replay's speed multiplier over the last ten minutes appears here once the printer is printing</title><line id="rBase" x1="0" x2="216" y1="15" y2="15"></line><polyline id="rPoly" points=""></polyline></svg>
+      <button id="learnSkip" type="button" disabled aria-pressed="false">Don&rsquo;t learn from this print</button>
     </div>
     <div id="viewbtns" class="overlay" hidden>
       <button id="vIso" title="Isometric view">Iso</button>

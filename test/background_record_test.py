@@ -276,6 +276,30 @@ assert len(_glob.glob(os.path.join(mod.REC_KEPT_DIR, 'p5', '*'))) == 3 * mod.REC
 assert mod.rec_keep(fake(99, cid='123')) is False
 print('kept to check the timing against: ok')
 
+# ---------------------------------------------------------------- 3c. a print the tab was told not to learn from (Matt, 15 Dec: an object failed)
+failed = mod.Recorder({'id': 'p6', 'name': 'P6', 'host': '10.0.0.9', 'serial': 'Z', 'code': 'abcd'}, matcher=lambda *a: (mod._clean_cid(cube['id']), ''))
+for i in range(30):
+    failed.note(report({'job': 'cube', 'total': cube['layers'], 'layer': 1 + i // 6}))
+page.recorders['p6'] = failed
+drain(); page.dispatch({'cmd': 'learn_ignore', 'printer': 'p6'})
+got = next_post('learn_ignored'); assert got == {'cmd': 'learn_ignored', 'printer': 'p6', 'recording': True}, got
+assert 'not to be learned from (chosen in the tab)' in failed.describe(), failed.describe()
+for i in range(10):
+    failed.note(report({'job': 'cube', 'total': cube['layers'], 'layer': 6 + i}))      # (the rest of the print: recorded, still not to be learned from)
+failed.note(report({'state': 'finished', 'job': 'cube', 'total': cube['layers']}))
+page.recorders.pop('p6'); failed.close()
+meta = next(x for x in mod.list_recordings() if x['printer'] == 'p6')
+assert meta['ignore'] is True and meta['end'] and meta['rows'] >= 40, meta
+drain(); page.dispatch({'cmd': 'rec_next'})
+assert next_post('rec_none')['why'] == '', 'not handed to the tab'
+assert not any(x['printer'] == 'p6' for x in mod.list_recordings()), 'its recording is gone'
+assert mod.rec_kept().get('p6', 0) == 0, ('nor kept to check the timing against', mod.rec_kept())
+e = [x for x in mod.rec_log_read() if x['printer'] == 'p6'][-1]
+assert e['what'] == 'skipped' and e['why'] == mod.REC_IGNORED, e
+drain(); page.dispatch({'cmd': 'learn_ignore', 'printer': 'p9'})
+assert next_post('learn_ignored') == {'cmd': 'learn_ignored', 'printer': 'p9', 'recording': False}, 'a printer not recorded: nothing to mark'
+print('a print not to be learned from: skipped, not kept, the log says why: ok')
+
 # ---------------------------------------------------------------- 4. the option off: nothing records, nothing is connected for it
 prefs = page.prefs(); assert prefs['learnBackground'] is True
 page.dispatch({'cmd': 'save_prefs', 'prefs': dict(prefs, learnBackground=False)})

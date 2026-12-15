@@ -254,9 +254,11 @@ for meta, t, marks in ((grey, now - 300, [{'t': now - 300, 'source': 'print_job'
     mm = mod._bare(next(x for x in mod.list_captures() if x['id'] == meta['id'])); mm['send_mtime'] = t - 1; mm['sent'] = marks; mod._write_meta(mm)
 by = {x['id']: x for x in mod.list_captures()}
 assert not mod.capture_misfit(by[orange['id']], 43, 63, 1.0) and not mod.capture_misfit(by[grey['id']], 43, 63, 1.0), 'both fit the X2D\'s time'
-assert mod.identified_send(mod.list_captures(), 273, 43, 63, 1.0, dev=X2D)['id'] == orange['id'], 'without the start time: the newest plate (as before)'
+assert mod.identified_send(mod.list_captures(), 273, 43, 63, 1.0, dev=X2D)['id'] == grey['id'], 'without the start time: the plate sent to the X2D, not a newer one whose printer is not known'
+assert mod.identified_send(mod.list_captures(), 273, 43, 63, 1.0)['id'] == orange['id'], 'no printer known at all: the newest plate (as before)'
 assert mod.identified_send(mod.list_captures(), 273, 43, 63, 1.0, dev=X2D, started=now - 298)['id'] == grey['id'], 'sent after the X2D started: not its print'
-assert mod.identified_send(mod.list_captures(), 273, 43, 63, 1.0, dev=X2D, started=now - 140)['id'] == orange['id'], 'sent before it started: may be'
+assert mod.identified_send(mod.list_captures(), 273, 43, 63, 1.0, started=now - 140)['id'] == orange['id'], 'sent before it started: may be (no printer said)'
+assert mod.identified_send(mod.list_captures(), 273, 43, 63, 1.0, started=now - 298)['id'] == grey['id'], 'but not after (no printer said)'
 page.on_message({'cmd': 'live_select', 'id': 'p2'}); drain()
 page.pick_worker('Overhang_Test_tomi3d', 273, 'k' + str(orange['id']), state='running', pct=43, remain=63, speed=1.0, started=now - 298, pid='p2')
 res = [x for x in drain() if x.get('cmd') == 'live_pick_result'][-1]
@@ -265,6 +267,12 @@ page.on_message({'cmd': 'live_select', 'id': 'p1'}); drain()
 page.pick_worker('Overhang_Test_tomi3d', 273, '', state='running', pct=43, remain=75, speed=1.0, started=now - 148, pid='p1')
 res = [x for x in drain() if x.get('cmd') == 'live_pick_result'][-1]
 assert res['found'] and res['stamp'] == 'k' + str(orange['id']), ('and the A1 its own', res)
+# the X2D picked again once its print has finished: the printer may say no start time then, and the plugin's recording of it is closed (Matt, 15 Dec)
+for pid_, have, want in (('p2', 'k' + str(grey['id']), grey), ('p1', 'k' + str(grey['id']), orange)):
+    page.on_message({'cmd': 'live_select', 'id': pid_}); drain()
+    page.pick_worker('Overhang_Test_tomi3d', 273, have, state='finished', pct=100, remain=0, speed=1.0, started=0, pid=pid_)
+    res = [x for x in drain() if x.get('cmd') == 'live_pick_result'][-1]
+    assert res['found'] and res['stamp'] == 'k' + str(want['id']), ('a finished print, no start time: still its own slice', pid_, res)
 mod.import_sent_plates = real
 print('the same model sent to both printers: each printer\'s Live keeps its own send and slice: ok')
 print('two printers: all ok')

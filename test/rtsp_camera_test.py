@@ -154,15 +154,15 @@ assert len(fr) == len(AUS) - (nxt - lost_pic) and fr[lost_pic][0] is True, (len(
 cam.stop()
 # hidden page: nothing goes out, and when it is back the pictures start at a key picture
 cam = H.Camera(CODE, H.packets(AUS), SPS, PPS, gap=0.05, loops=3); cam.start()
-posts, _ = run_feed(cam, seconds=4.0, pause=(0.6, 1.8))
+posts, _ = run_feed(cam, seconds=4.0, pause=(0.6, 1.3))     # (back in the middle of the clip: where it starts again it reads as lost packets)
 fr = frames(posts)
-first_after = None
-seen_t, gap_idx = [t for _, t, _, _ in fr], None
-for i in range(1, len(fr)):
-    want = 1000 if fr[i - 1][1] == 1000 + (len(AUS) - 1) * 3000 else fr[i - 1][1] + 3000      # (the clip plays over and over)
-    if fr[i][1] != want: gap_idx = i; break
-assert gap_idx is not None and fr[gap_idx][0] is True, ('after the hidden time it starts at a key picture', gap_idx, [k for k, *_ in fr])
-assert not [p for p in posts if p.get('cmd') == 'camera_video' and 0.75 < p['_at'] < 1.75], 'nothing is sent while the page is hidden'
+# Where the hidden time falls is found by when the pictures came out, not by a jump in their times: the clip plays over and over with the
+# same times, so a skip of exactly one round of it leaves no jump at all.
+gap_idx = sum(len(p['frames']) for p in posts if p.get('cmd') == 'camera_video' and p['_at'] < 0.75)
+assert 0 < gap_idx < len(fr) and fr[gap_idx][0] is True, ('after the hidden time it starts at a key picture', gap_idx, [k for k, *_ in fr])
+pics_sent = cam.sent * len(AUS) // len(H.packets(AUS))
+assert pics_sent >= len(fr) + 10, ('the pictures sent while it was hidden were not passed on later', pics_sent, len(fr))
+assert not [p for p in posts if p.get('cmd') == 'camera_video' and 0.75 < p['_at'] < 1.25], 'nothing is sent while the page is hidden'
 cam.stop()
 print('a lost packet costs the pictures to the next key one; hidden, nothing is sent, and it starts again at a key picture: ok')
 

@@ -213,7 +213,7 @@ def note_save(text):
 
 
 DEFAULT_PREFS = {"speed": 10, "color": "feature", "travel": False, "layerOnly": False, "follow": False,
-                 "motion": "auto", "lines": "fat", "timing": "aligned", "head": True, "gantry": True, "shade": "tube", "flags": {}, "pauseOnLeave": True, "pip": {}, "fixed": False, "printerCard": True, "shadow": False, "swapMouse": False, "drag": {}, "reverseWheel": False, "aa": "browser", "soften": False, "softenMode": "off", "dbgDir": "", "learn": True, "timeModel": {}, "pastLook": "ghost", "timeShow": "elapsed", "view": {}, "viewDefault": "iso", "camView": {}, "camViewBy": {}, "learnBackground": True, "viewBy": {}}
+                 "motion": "auto", "lines": "fat", "timing": "aligned", "head": True, "gantry": True, "shade": "tube", "flags": {}, "pauseOnLeave": True, "pip": {}, "fixed": False, "printerCard": True, "shadow": False, "swapMouse": False, "drag": {}, "reverseWheel": False, "aa": "browser", "soften": False, "softenMode": "off", "dbgDir": "", "learn": True, "timeModel": {}, "pastLook": "ghost", "timeShow": "elapsed", "view": {}, "viewDefault": "iso", "camView": {}, "camViewBy": {}, "learnBackground": True, "viewBy": {}, "learnSkip": {}}
 
 SETUP_HINT = {
     "title": "One-time setup for automatic loading",
@@ -699,6 +699,10 @@ kbd { font: 10.5px var(--mono); background: var(--surface-2); border-radius: 4px
 /* with two printers or more, the card's heading is a button for each: the one followed is outlined, a press follows another */
 #prnBtns { display: flex; flex-wrap: wrap; gap: 4px; }
 #prnBtns[hidden] { display: none; }
+/* not learning from the print followed (an object failed, say): always there, so the card keeps its shape; greyed out when there is nothing to learn from */
+#learnSkip { display: block; width: 100%; margin-top: 7px; padding: 3px 8px; font-size: 11.5px; background: transparent; border: 1px solid var(--border);
+             color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#learnSkip.on { color: var(--warn); border-color: var(--warn); background: color-mix(in srgb, var(--warn) 12%, transparent); }
 #prnBtns button { flex: 0 1 auto; min-width: 0; max-width: 100%; padding: 2px 9px; font-size: 11.5px; font-weight: 600; background: transparent;
                   border: 1px solid var(--border); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #prnBtns button.on { color: var(--fg); border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
@@ -828,6 +832,7 @@ html.dragging, html.dragging * { user-select: none !important; -webkit-user-sele
         <tr id="rLineRow"><td>Line no.</td><td class="v" id="rLine">&ndash;</td></tr>
       </table>
       <svg id="rSpark" viewBox="0 0 216 30" preserveAspectRatio="none" role="img" aria-label="Replay speed multiplier over the last ten minutes"><title id="rSparkT">The replay's speed multiplier over the last ten minutes appears here once the printer is printing</title><line id="rBase" x1="0" x2="216" y1="15" y2="15"></line><polyline id="rPoly" points=""></polyline></svg>
+      <button id="learnSkip" type="button" disabled aria-pressed="false">Don&rsquo;t learn from this print</button>
     </div>
     <div id="viewbtns" class="overlay" hidden>
       <button id="vIso" title="Isometric view">Iso</button>
@@ -3217,7 +3222,7 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
 
   /* ------------------------------------------------------------------ preferences */
   const DEFAULT_PREFS = { speed: 10, color: 'feature', travel: false, layerOnly: false, follow: false,
-                          motion: 'auto', lines: 'fat', timing: 'aligned', head: true, gantry: true, shade: 'tube', flags: {}, pauseOnLeave: true, pip: {}, fixed: false, printerCard: true, shadow: false, swapMouse: false, drag: {}, reverseWheel: false, aa: 'browser', soften: false, softenMode: 'off', dbgDir: '', learn: true, learnBackground: true, timeModel: {}, pastLook: 'ghost', timeShow: 'elapsed', view: {}, viewDefault: 'iso', camView: {}, viewBy: {} };
+                          motion: 'auto', lines: 'fat', timing: 'aligned', head: true, gantry: true, shade: 'tube', flags: {}, pauseOnLeave: true, pip: {}, fixed: false, printerCard: true, shadow: false, swapMouse: false, drag: {}, reverseWheel: false, aa: 'browser', soften: false, softenMode: 'off', dbgDir: '', learn: true, learnBackground: true, learnSkip: {}, timeModel: {}, pastLook: 'ghost', timeShow: 'elapsed', view: {}, viewDefault: 'iso', camView: {}, viewBy: {} };
   let prefs = Object.assign({}, DEFAULT_PREFS);
   try { Object.assign(prefs, JSON.parse(localStorage.getItem(PREF_KEY) || '{}')); } catch (e) { /* storage may be off */ }
   let prefTimer = 0;
@@ -5505,6 +5510,7 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
     if (typeof st.fan_right !== 'number' && !/^Right/.test(L.right || '')) absent.add('right');
     fan('pFanRight', 'right', st.fan_right, null, name('pFanRight', 'right', '2nd aux fan'));
     renderReplay(st);
+    renderLearnSkip();
   }
   /* The big error overlay. It stays up while the printer reports the error; Dismiss hides it for that error only (the badge keeps saying
      ERROR), and a different error brings it back. It is only drawn while Live is on and the status is fresh. */
@@ -6325,8 +6331,9 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
     const rows = tm.rows.splice(0).concat(tm.eps.splice(0)).map((r) => (r && r.key && r.key.indexOf(':') < 0 ? Object.assign({}, r, { key: pfx + ':' + r.key }) : r));
     live.flushAt = performance.now();
     if (prefs.learn === false) return;
+    if (learnSkipped(pfx)) { logMsg('Learned timing: ' + rows.length + ' stretches not learned (' + why + '): you chose not to learn from this print'); return; }
     if (live.misfit && live.misfit.stamp === loadedStamp) { logMsg('Learned timing: ' + rows.length + ' stretches not learned (' + why + '): the slice on screen does not fit what the printer reports'); return; }
-    try { C.tmFold(timeStore(), rows, Date.now(), why === 'print ended', live.printId ? live.printId.base + '@' + live.printId.at : ''); } catch (e) { logMsg('Learned timing: ' + e.message, 'script error'); return; }
+    try { learnUndoKeep(pfx, printKey(), rows); C.tmFold(timeStore(), rows, Date.now(), why === 'print ended', printKey()); } catch (e) { logMsg('Learned timing: ' + e.message, 'script error'); return; }
     if (dbg.on) dbgWrite({ k: 'ev', t: dbgT(), what: 'learned', why: why, rows: rows.length });
     logMsg('Learned timing: ' + rows.length + ' stretches (' + why + ')');
     savePrefs(true); renderLearn();
@@ -6335,9 +6342,66 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
      is another print; leaving the tab and coming back is not. The model counts a print once, however many times its stretches are folded in. */
   /* tell the plugin whether the tab learns from the print it follows live: its recording of those reports is then not learned from again */
   function liveLearningSay() {
-    const on = !!(live.on && job && job.baseDur && live.st && live.matches && !live.blank && prefs.learn !== false && !(live.misfit && live.misfit.stamp === loadedStamp));
+    const on = !!(live.on && job && job.baseDur && live.st && live.matches && !live.blank && prefs.learn !== false && !(live.misfit && live.misfit.stamp === loadedStamp)
+                  && !learnSkipped());
     if (on !== live.learnSaid) { live.learnSaid = on; send({ cmd: 'live_learning', on: on }); }
   }
+  /* ---- not learning from one print: an object failed, the print was stopped and started again, anything that makes its times not the
+     printer's usual. The button on the printer card (Don't learn from this print) takes back what was learned from it so far, drops what was
+     still to be learned, learns nothing more from it, and has the plugin skip its recording in the background learning (nor keep it to check the
+     timing against). Pressed again, the rest of the print is learned from; what was taken back stays out. Kept per printer (prefs.learnSkip:
+     the print's key), so leaving the tab or reloading the plugin keeps it. */
+  const printKey = () => (live.printId ? live.printId.base + '@' + live.printId.at : '');      // which print (as the model counts prints)
+  const skipBy = () => (prefs.learnSkip && typeof prefs.learnSkip === 'object' ? prefs.learnSkip : {});
+  function learnSkipped(pfx) { const k = printKey(); return !!k && skipBy()[pfx || printerId()] === k; }
+  /* before a print's first stretches go into a model entry, that entry as it was: what the print taught can be taken back exactly (the model
+     forgets older prints a little with each new one, so its stretches cannot just be subtracted). One print per printer: the one followed */
+  function learnUndoKeep(pfx, pid, rows) {
+    if (!pid) return;
+    const store = timeStore(), u = store.undo && typeof store.undo === 'object' ? store.undo : (store.undo = {});
+    if (!u[pfx] || u[pfx].pid !== pid || typeof u[pfx].models !== 'object') u[pfx] = { pid: pid, models: {} };
+    for (const r of rows) if (r && r.key && !Object.prototype.hasOwnProperty.call(u[pfx].models, r.key))
+      u[pfx].models[r.key] = store.models[r.key] ? JSON.parse(JSON.stringify(store.models[r.key])) : null;
+  }
+  function learnSkipSet(on) {
+    const pfx = printerId(), pid = printKey();
+    if (!pid) return;
+    const by = Object.assign({}, skipBy());
+    if (!on) {
+      delete by[pfx]; prefs.learnSkip = by; savePrefs(true); renderLearnSkip(); liveLearningSay();
+      toast('Learning from the rest of this print. What was taken back stays out.'); return;
+    }
+    by[pfx] = pid; prefs.learnSkip = by;
+    const tm = live.trk && live.trk.tm, dropped = tm ? tm.rows.length + tm.eps.length : 0;
+    if (tm) { tm.rows.length = 0; tm.eps.length = 0; }                        // (not yet learned: dropped)
+    const store = timeStore(), u = store.undo && store.undo[pfx];
+    let back = 0, stuck = 0;
+    if (u && u.pid === pid) {
+      for (const key of Object.keys(u.models)) {
+        const cur = store.models[key];
+        if (cur && cur.pid && cur.pid !== pid) { stuck++; continue; }        // (another print was learned into it since: not taken back, that print's learning would go too)
+        if (u.models[key]) store.models[key] = u.models[key]; else delete store.models[key];
+        back++;
+      }
+      delete store.undo[pfx];
+    }
+    send({ cmd: 'learn_ignore', printer: pfx });
+    logMsg('Learned timing: not learning from this print (' + printerName() + '); ' + back + ' model entr' + (back === 1 ? 'y' : 'ies') + ' put back as they were before it, '
+           + dropped + ' stretches dropped' + (stuck ? '; ' + stuck + ' entr' + (stuck === 1 ? 'y' : 'ies') + ' learned another print since, left as they are' : ''));
+    savePrefs(true); retimeJob(); renderLearn(); renderLearnSkip(); liveLearningSay();
+    toast('Not learning from this print' + (back ? ': what it taught so far is taken back.' : '.') + ' Its recording is not learned from either.');
+  }
+  function renderLearnSkip() {
+    const b = $('learnSkip'); if (!b) return;
+    const skipped = learnSkipped(), can = !!(live.on && job && job.baseDur && printKey() && prefs.learn !== false);
+    b.disabled = !can && !skipped;
+    b.classList.toggle('on', skipped); b.setAttribute('aria-pressed', skipped ? 'true' : 'false');
+    b.textContent = skipped ? 'Not learning from this print' : 'Don\u2019t learn from this print';
+    b.title = skipped ? 'This print is not learned from (live, nor from its recording in the background). Press to learn from the rest of it.'
+      : can ? 'An object failed, or something else made this print\u2019s times unusual? Press so it teaches the learned timing nothing: what it taught so far is taken back.'
+      : prefs.learn === false ? 'Learned timing is off (Options)' : 'Follow a print with Live to choose whether it is learned from';
+  }
+  $('learnSkip').onclick = () => learnSkipSet(!learnSkipped());
   /* ---- background learning: prints the plugin recorded while the tab was closed or followed another printer. One at a time, when the tab
      is open: the recording and its slice are read from the plugin's local server, replayed in a worker (the G-code is parsed there, not on
      the page), and the stretches go into that printer's learned timing */
@@ -20509,8 +20573,11 @@ SENT_AFTER_START_S = 120.0           # a send this long after a print started (t
 def identified_send(metas, total, pct=-1, remain=-1, speed=0.0, dev=None, started=0.0):
     """Of the slices that are the G-code of a plate file a send wrote, the one sent last that is the printer's: its layer count is the
     printer's and its timeline does not contradict the printer's percent and minutes left, and (`started`: when the printer's print started)
-    it was not sent after the print had started. None when there is none."""
-    best = None
+    it was not sent after the print had started. One sent to this printer (`dev`, as OrcaSlicer said) comes before one whose printer is not
+    known, however new: with two printers on the same model, the other printer's plate may have lost its printer (moved under build 91), and
+    once a print has finished the printer may not say when it started (Matt's X2D, 15 Dec, picked again after its print: the A1's plate).
+    None when there is none."""
+    best, named = None, None
     for m in metas:
         sent = float(m.get("send_mtime") or 0)
         if sent <= 0 or m.get("id") == "legacy" or elsewhere(m, dev):        # (a plate sent to the other printer is not this one's print)
@@ -20523,7 +20590,9 @@ def identified_send(metas, total, pct=-1, remain=-1, speed=0.0, dev=None, starte
             continue
         if best is None or sent > best[0]:
             best = (sent, m)
-    return best[1] if best else None
+        if dev and _dev(dev) in sent_to(m) and (named is None or sent > named[0]):
+            named = (sent, m)
+    return named[1] if named else best[1] if best else None
 
 
 def temp_plate_report():
@@ -21734,6 +21803,7 @@ def rec_same_print(meta, st, now):
     return a <= 0 or b <= 0 or a == b
 
 
+REC_IGNORED = "you chose not to learn from it"     # (an object failed, say: its timing would teach the wrong thing)
 REC_SENT_BEFORE_S = 1800.0          # a slice sent to the printer this long before a recorded print started may be that print
 
 
@@ -22108,6 +22178,16 @@ class Recorder:
                 except (OSError, ValueError):
                     pass
 
+    def ignore(self):
+        """The tab was told not to learn from the print being recorded (an object failed, say): its recording is not learned from in the
+        background, nor kept to check the timing against. -> True when a print was being recorded."""
+        with self.lock:
+            if self.rec is None:
+                return False
+            self.rec["ignore"] = True
+            self._write_meta()
+            return True
+
     def describe(self):
         with self.lock:
             own = self.feed is not None and self.feed.is_alive()
@@ -22117,7 +22197,8 @@ class Recorder:
             if rec:
                 text += f"; recording \"{rec.get('job', '')[:60]}\" since {time.strftime('%H:%M', time.localtime(rec['start']))}, {rec['rows']} rows" \
                         + (f" ({rec['fg_rows']} while the tab learned live)" if rec.get("fg_rows") else "") \
-                        + (f", slice {rec['cid']}" if rec.get("cid") else f", no slice yet ({rec['why']})" if rec.get("why") else "")
+                        + (f", slice {rec['cid']}" if rec.get("cid") else f", no slice yet ({rec['why']})" if rec.get("why") else "") \
+                        + (", not to be learned from (chosen in the tab)" if rec.get("ignore") else "")
             return text
 
 
@@ -24651,6 +24732,9 @@ class PlaybackPage(orca.pages.PagesPluginCapabilityBase):
                 if not meta.get("end"):
                     open_n += 1
                     continue
+                if meta.get("ignore"):
+                    self.rec_finish(meta, "skipped", REC_IGNORED)
+                    continue
                 live_rows = int(meta.get("rows") or 0) - int(meta.get("fg_rows") or 0)
                 if live_rows < REC_MIN_ROWS:
                     self.rec_finish(meta, "skipped", "learned live in the tab" if meta.get("fg_rows") else "too short to learn from")
@@ -24866,6 +24950,10 @@ class PlaybackPage(orca.pages.PagesPluginCapabilityBase):
                 threading.Thread(target=self.rec_done, args=(msg,), daemon=True, name="playback-rec-done").start()
             elif cmd == "live_learning":                   # the tab learns from the print it follows live itself (or no longer does)
                 self.fg_learning = bool(msg.get("on"))
+            elif cmd == "learn_ignore":                    # not to be learned from: the print a printer is on now (the button on the printer card)
+                rec = getattr(self, "recorders", {}).get(_pid(msg.get("printer")))      # (not under bg_lock: that can be held while feeds stop)
+                marked = rec.ignore() if rec is not None else False             # (a small file written, under the recorder's own lock)
+                self.post({"cmd": "learn_ignored", "printer": _pid(msg.get("printer")), "recording": marked})
             elif cmd == "live_settings_get":
                 self.post(self.live_settings())
             elif cmd == "live_settings_save":

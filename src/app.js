@@ -11,7 +11,7 @@
 
   /* ------------------------------------------------------------------ preferences */
   const DEFAULT_PREFS = { speed: 10, color: 'feature', travel: false, layerOnly: false, follow: false,
-                          motion: 'auto', lines: 'fat', timing: 'aligned', head: true, gantry: true, shade: 'tube', flags: {}, pauseOnLeave: true, pip: {}, fixed: false, printerCard: true, shadow: false, swapMouse: false, drag: {}, reverseWheel: false, aa: 'browser', soften: false, softenMode: 'off', dbgDir: '', learn: true, learnBackground: true, timeModel: {}, pastLook: 'ghost', timeShow: 'elapsed', view: {}, viewDefault: 'iso', camView: {}, viewBy: {} };
+                          motion: 'auto', lines: 'fat', timing: 'aligned', head: true, gantry: true, shade: 'tube', flags: {}, pauseOnLeave: true, pip: {}, fixed: false, printerCard: true, shadow: false, swapMouse: false, drag: {}, reverseWheel: false, aa: 'browser', soften: false, softenMode: 'off', dbgDir: '', learn: true, learnBackground: true, learnSkip: {}, timeModel: {}, pastLook: 'ghost', timeShow: 'elapsed', view: {}, viewDefault: 'iso', camView: {}, viewBy: {} };
   let prefs = Object.assign({}, DEFAULT_PREFS);
   try { Object.assign(prefs, JSON.parse(localStorage.getItem(PREF_KEY) || '{}')); } catch (e) { /* storage may be off */ }
   let prefTimer = 0;
@@ -2299,6 +2299,7 @@
     if (typeof st.fan_right !== 'number' && !/^Right/.test(L.right || '')) absent.add('right');
     fan('pFanRight', 'right', st.fan_right, null, name('pFanRight', 'right', '2nd aux fan'));
     renderReplay(st);
+    renderLearnSkip();
   }
   /* The big error overlay. It stays up while the printer reports the error; Dismiss hides it for that error only (the badge keeps saying
      ERROR), and a different error brings it back. It is only drawn while Live is on and the status is fresh. */
@@ -3119,8 +3120,9 @@
     const rows = tm.rows.splice(0).concat(tm.eps.splice(0)).map((r) => (r && r.key && r.key.indexOf(':') < 0 ? Object.assign({}, r, { key: pfx + ':' + r.key }) : r));
     live.flushAt = performance.now();
     if (prefs.learn === false) return;
+    if (learnSkipped(pfx)) { logMsg('Learned timing: ' + rows.length + ' stretches not learned (' + why + '): you chose not to learn from this print'); return; }
     if (live.misfit && live.misfit.stamp === loadedStamp) { logMsg('Learned timing: ' + rows.length + ' stretches not learned (' + why + '): the slice on screen does not fit what the printer reports'); return; }
-    try { C.tmFold(timeStore(), rows, Date.now(), why === 'print ended', live.printId ? live.printId.base + '@' + live.printId.at : ''); } catch (e) { logMsg('Learned timing: ' + e.message, 'script error'); return; }
+    try { learnUndoKeep(pfx, printKey(), rows); C.tmFold(timeStore(), rows, Date.now(), why === 'print ended', printKey()); } catch (e) { logMsg('Learned timing: ' + e.message, 'script error'); return; }
     if (dbg.on) dbgWrite({ k: 'ev', t: dbgT(), what: 'learned', why: why, rows: rows.length });
     logMsg('Learned timing: ' + rows.length + ' stretches (' + why + ')');
     savePrefs(true); renderLearn();
@@ -3129,9 +3131,66 @@
      is another print; leaving the tab and coming back is not. The model counts a print once, however many times its stretches are folded in. */
   /* tell the plugin whether the tab learns from the print it follows live: its recording of those reports is then not learned from again */
   function liveLearningSay() {
-    const on = !!(live.on && job && job.baseDur && live.st && live.matches && !live.blank && prefs.learn !== false && !(live.misfit && live.misfit.stamp === loadedStamp));
+    const on = !!(live.on && job && job.baseDur && live.st && live.matches && !live.blank && prefs.learn !== false && !(live.misfit && live.misfit.stamp === loadedStamp)
+                  && !learnSkipped());
     if (on !== live.learnSaid) { live.learnSaid = on; send({ cmd: 'live_learning', on: on }); }
   }
+  /* ---- not learning from one print: an object failed, the print was stopped and started again, anything that makes its times not the
+     printer's usual. The button on the printer card (Don't learn from this print) takes back what was learned from it so far, drops what was
+     still to be learned, learns nothing more from it, and has the plugin skip its recording in the background learning (nor keep it to check the
+     timing against). Pressed again, the rest of the print is learned from; what was taken back stays out. Kept per printer (prefs.learnSkip:
+     the print's key), so leaving the tab or reloading the plugin keeps it. */
+  const printKey = () => (live.printId ? live.printId.base + '@' + live.printId.at : '');      // which print (as the model counts prints)
+  const skipBy = () => (prefs.learnSkip && typeof prefs.learnSkip === 'object' ? prefs.learnSkip : {});
+  function learnSkipped(pfx) { const k = printKey(); return !!k && skipBy()[pfx || printerId()] === k; }
+  /* before a print's first stretches go into a model entry, that entry as it was: what the print taught can be taken back exactly (the model
+     forgets older prints a little with each new one, so its stretches cannot just be subtracted). One print per printer: the one followed */
+  function learnUndoKeep(pfx, pid, rows) {
+    if (!pid) return;
+    const store = timeStore(), u = store.undo && typeof store.undo === 'object' ? store.undo : (store.undo = {});
+    if (!u[pfx] || u[pfx].pid !== pid || typeof u[pfx].models !== 'object') u[pfx] = { pid: pid, models: {} };
+    for (const r of rows) if (r && r.key && !Object.prototype.hasOwnProperty.call(u[pfx].models, r.key))
+      u[pfx].models[r.key] = store.models[r.key] ? JSON.parse(JSON.stringify(store.models[r.key])) : null;
+  }
+  function learnSkipSet(on) {
+    const pfx = printerId(), pid = printKey();
+    if (!pid) return;
+    const by = Object.assign({}, skipBy());
+    if (!on) {
+      delete by[pfx]; prefs.learnSkip = by; savePrefs(true); renderLearnSkip(); liveLearningSay();
+      toast('Learning from the rest of this print. What was taken back stays out.'); return;
+    }
+    by[pfx] = pid; prefs.learnSkip = by;
+    const tm = live.trk && live.trk.tm, dropped = tm ? tm.rows.length + tm.eps.length : 0;
+    if (tm) { tm.rows.length = 0; tm.eps.length = 0; }                        // (not yet learned: dropped)
+    const store = timeStore(), u = store.undo && store.undo[pfx];
+    let back = 0, stuck = 0;
+    if (u && u.pid === pid) {
+      for (const key of Object.keys(u.models)) {
+        const cur = store.models[key];
+        if (cur && cur.pid && cur.pid !== pid) { stuck++; continue; }        // (another print was learned into it since: not taken back, that print's learning would go too)
+        if (u.models[key]) store.models[key] = u.models[key]; else delete store.models[key];
+        back++;
+      }
+      delete store.undo[pfx];
+    }
+    send({ cmd: 'learn_ignore', printer: pfx });
+    logMsg('Learned timing: not learning from this print (' + printerName() + '); ' + back + ' model entr' + (back === 1 ? 'y' : 'ies') + ' put back as they were before it, '
+           + dropped + ' stretches dropped' + (stuck ? '; ' + stuck + ' entr' + (stuck === 1 ? 'y' : 'ies') + ' learned another print since, left as they are' : ''));
+    savePrefs(true); retimeJob(); renderLearn(); renderLearnSkip(); liveLearningSay();
+    toast('Not learning from this print' + (back ? ': what it taught so far is taken back.' : '.') + ' Its recording is not learned from either.');
+  }
+  function renderLearnSkip() {
+    const b = $('learnSkip'); if (!b) return;
+    const skipped = learnSkipped(), can = !!(live.on && job && job.baseDur && printKey() && prefs.learn !== false);
+    b.disabled = !can && !skipped;
+    b.classList.toggle('on', skipped); b.setAttribute('aria-pressed', skipped ? 'true' : 'false');
+    b.textContent = skipped ? 'Not learning from this print' : 'Don\u2019t learn from this print';
+    b.title = skipped ? 'This print is not learned from (live, nor from its recording in the background). Press to learn from the rest of it.'
+      : can ? 'An object failed, or something else made this print\u2019s times unusual? Press so it teaches the learned timing nothing: what it taught so far is taken back.'
+      : prefs.learn === false ? 'Learned timing is off (Options)' : 'Follow a print with Live to choose whether it is learned from';
+  }
+  $('learnSkip').onclick = () => learnSkipSet(!learnSkipped());
   /* ---- background learning: prints the plugin recorded while the tab was closed or followed another printer. One at a time, when the tab
      is open: the recording and its slice are read from the plugin's local server, replayed in a worker (the G-code is parsed there, not on
      the page), and the stretches go into that printer's learned timing */
