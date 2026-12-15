@@ -146,10 +146,77 @@ with sync_playwright() as p:
     ev("()=>PlaybackApp._viewClear()")
     print('Mine with the camera\'s lens, kept for its printer: ok')
 
+    # ---- exactly as it was left (Matt, 15 Dec: at every switch the plate moved over to the left). Live on, the camera picture up over the
+    # print (the print moved over for it), the printers' prints moving on while the other is shown: the A1's bed slides with its print, so a
+    # view kept relative to the print came back somewhere else, and the room made for the picture was worked out again before the printer
+    # card was up. Now each printer's camera comes back exactly where it was, the print moved over by exactly as much.
+    jpg = lambda w, h: ev("([w,h])=>{const c=document.createElement('canvas'); c.width=w; c.height=h; const g=c.getContext('2d'); g.fillStyle='#555'; g.fillRect(0,0,w,h); return c.toDataURL('image/jpeg').split(',')[1]; }", [w, h])
+    WIDE, SQUARER = jpg(64, 36), jpg(64, 48)
+    def frames(data=None):
+        for _ in range(3): host({'cmd': 'camera_frame', 'data': data or WIDE}); settle(120)
+    def status(pid, layer):
+        nl = ev("()=>PlaybackApp.job.layers.length") - 1
+        host({'cmd': 'live_status', 'link': 'online', 'state': 'running', 'layer': layer, 'total': nl, 'percent': 40, 'remaining_min': 30, 'job': 'print ' + pid,
+              'file': '', 'task': '7' + pid[1], 'stage': 0, 'error': 0, 'error_text': '', 'hms': [], 'fault': '', 'speed_pct': 100, 'speed_name': 'Standard',
+              'speed_level': 2, 'speed_mag': 100, 'nozzle': 220, 'nozzle_target': 220, 'bed': 60, 'bed_target': 60, 'line': -1})
+    def follow(pid, layer):                              # picked (or already followed), Live finds its print the same, the camera's frames come
+        if ev("()=>PlaybackApp.live.settings.id") != pid: pick(pid)
+        status(pid, layer); settle(300)
+        host({'cmd': 'live_pick_result', 'found': True, 'same': True, 'stamp': ev("()=>PlaybackApp._loadedStamp()"), 'name': 'x', 'layers': 10})
+        settle(200); status(pid, layer); frames(); settle(300)
+    shot = lambda: ev("()=>{ const c = PlaybackApp._cam(), v = PlaybackApp._view(); return { pos: c.pos, dist: c.dist, shift: v.shift, box: v.box, pip: v.pip }; }")
+    def same(a, b_, tol=1e-4):
+        return all(abs(x - y) < tol for k in ('pos', 'shift') for x, y in zip(a[k], b_[k])) and abs(a['dist'] - b_['dist']) < tol
+    cover = lambda s: max(0, min(s['box'][2], s['pip'][2] + 14) - max(s['box'][0], s['pip'][0] - 14)) * max(0, min(s['box'][3], s['pip'][3] + 14) - max(s['box'][1], s['pip'][1] - 14))
+    pick('p1'); ev("()=>PlaybackApp.liveSet(true)"); settle(); follow('p1', 3)
+    ev("()=>PlaybackApp.frame('iso')"); pg.mouse.wheel(0, 600); settle(300)
+    bx = shot()['box']; cx, cy = (bx[0] + bx[2]) / 2, (bx[1] + bx[3]) / 2
+    ev("p=>PlaybackApp.setPrefs({pip: p})", {'x': cx - 60, 'y': cy - 60, 'w': 300})
+    ev("()=>document.getElementById('camBtn').click()"); settle(300); frames()
+    a1 = shot(); assert any(abs(x) > 1e-6 for x in a1['shift']), ('the print moved over for the picture', a1)
+    follow('p2', 4); ev("()=>PlaybackApp.frame('top')"); pg.mouse.wheel(0, 400); settle(300)
+    x2 = shot(); assert x2['pos'] != a1['pos']
+    for rnd, (la, lx) in enumerate(((8, 9), (14, 15), (20, 21))):    # the prints moved on while the other printer was shown
+        follow('p1', la); s = shot()
+        assert same(s, a1), ('the A1 exactly as it was left', rnd, s, a1)
+        assert ev("()=>!document.getElementById('prn').hidden"), 'the printer card is up'
+        follow('p2', lx); s = shot()
+        assert same(s, x2), ('the X2D exactly as it was left', rnd, s, x2)
+        assert lit() == ['vTop'], ('its view button still lit', lit())
+    # the X2D's camera has another shape: the print is moved only if the picture now covers more of it
+    before = shot(); frames(SQUARER); after = shot()
+    assert after['pip'][3] - after['pip'][1] > before['pip'][3] - before['pip'][1] + 5, ('the picture changed its shape', before['pip'], after['pip'])
+    assert cover(after) <= cover(before) + 1 and same(after, before), ('it covers no more of the print here: the print stays where it is', before, after)
+    frames(WIDE)
+    # an old saved view (before build 93: no exact place) still comes back, relative to the print
+    ev("v=>PlaybackApp.setPrefs({viewBy: v})", {'p1': {k: v for k, v in saved()[-1]['viewBy']['p1'].items() if k != 'x'}})
+    pick('p2'); pick('p1'); assert ev("()=>PlaybackApp._viewNow()")['x']['bed'] == '0,256,0,256'
+    print('each printer exactly as it was left: the camera, and the room made for the picture, with the prints moving on: ok')
+
+    # ---- the printer card's buttons: one for each printer in place of its heading, the one followed outlined; a press follows another
+    btns = lambda: ev("()=>[...document.querySelectorAll('#prnBtns button')].map(b=>[b.textContent, b.classList.contains('on'), b.getAttribute('aria-pressed')])")
+    follow('p1', 22); a1 = shot()                       # (the A1's view as it is now: put back relative to its print just above)
+    assert ev("()=>!document.getElementById('prn').hidden && !document.getElementById('prnBtns').hidden && document.getElementById('prnLabel').hidden")
+    assert btns() == [['A1', True, 'true'], ['X2D', False, 'false']], btns()
+    n = len(sent('live_select'))
+    pg.click('#prnBtns button[data-id="p2"]'); settle(100)
+    assert len(sent('live_select')) == n + 1 and sent('live_select')[-1]['id'] == 'p2', sent('live_select')[-1:]
+    assert btns() == [['A1', False, 'false'], ['X2D', True, 'true']], ('outlined at once', btns())
+    host(settings('p2')); settle(900); follow('p2', 23)
+    assert btns() == [['A1', False, 'false'], ['X2D', True, 'true']] and ev("()=>document.getElementById('prnSel').value") == 'p2' and ev("()=>PlaybackApp.live.settings.id") == 'p2'
+    assert same(shot(), x2), 'the X2D as it was left, from its button too'
+    n = len(sent('live_select')); pg.click('#prnBtns button[data-id="p2"]'); settle(100)
+    assert len(sent('live_select')) == n, 'the printer followed already: nothing to do'
+    pg.click('#prnBtns button[data-id="p1"]'); settle(100); host(settings('p1')); settle(900); follow('p1', 24)
+    assert btns() == [['A1', True, 'true'], ['X2D', False, 'false']] and same(shot(), a1), (btns(), shot(), a1)
+    ev("()=>document.getElementById('camBtn').click()"); ev("()=>PlaybackApp.liveSet(false)"); settle()
+    print('the printer card: a button for each printer, the one followed outlined, a press follows another: ok')
+
     # ---- a removed printer's print is not kept
     pick('p2'); pick('p1'); assert ev("()=>PlaybackApp._held()") == ['p2']
     host(dict(settings('p1'), printers=[dict(PRINTERS[0], serial='Sp1', has_code=True)])); settle()
     assert ev("()=>PlaybackApp._held()") == [], 'the X2D was removed'
+    assert ev("()=>document.getElementById('prnBtns').hidden && !document.getElementById('prnLabel').hidden"), 'one printer: no buttons, the heading'
     print('a removed printer: its print is let go: ok')
     b.close()
 assert errs == [], errs

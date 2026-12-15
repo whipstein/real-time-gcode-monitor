@@ -332,6 +332,12 @@ kbd { font: 10.5px var(--mono); background: var(--surface-2); border-radius: 4px
 #prn td.act { color: var(--fg); font-weight: 600; }
 #prn td.v.warn { color: var(--warn); }
 #prn .k2 { margin-top: 9px; display: flex; justify-content: space-between; }
+/* with two printers or more, the card's heading is a button for each: the one followed is outlined, a press follows another */
+#prnBtns { display: flex; flex-wrap: wrap; gap: 4px; }
+#prnBtns[hidden] { display: none; }
+#prnBtns button { flex: 0 1 auto; min-width: 0; max-width: 100%; padding: 2px 9px; font-size: 11.5px; font-weight: 600; background: transparent;
+                  border: 1px solid var(--border); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#prnBtns button.on { color: var(--fg); border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
 #rRec { color: var(--warn); visibility: hidden; letter-spacing: .04em; }
 #rSpark { display: block; width: 100%; height: 30px; margin-top: 5px; }
 #rSpark line { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 3 3; opacity: .7; vector-effect: non-scaling-stroke; }
@@ -436,7 +442,8 @@ html.dragging, html.dragging * { user-select: none !important; -webkit-user-sele
       </div>
     </div>
     <div id="prn" class="overlay" hidden>
-      <div class="k">Printer</div>
+      <div class="k" id="prnLabel">Printer</div>
+      <div id="prnBtns" role="group" aria-label="Printers: pick one to follow it" hidden></div>
       <div class="ps" id="pState">&ndash;</div>
       <table>
         <tr><td id="pNozzleL">Nozzle</td><td class="v" id="pNozzle">&ndash;</td></tr>

@@ -696,6 +696,12 @@ kbd { font: 10.5px var(--mono); background: var(--surface-2); border-radius: 4px
 #prn td.act { color: var(--fg); font-weight: 600; }
 #prn td.v.warn { color: var(--warn); }
 #prn .k2 { margin-top: 9px; display: flex; justify-content: space-between; }
+/* with two printers or more, the card's heading is a button for each: the one followed is outlined, a press follows another */
+#prnBtns { display: flex; flex-wrap: wrap; gap: 4px; }
+#prnBtns[hidden] { display: none; }
+#prnBtns button { flex: 0 1 auto; min-width: 0; max-width: 100%; padding: 2px 9px; font-size: 11.5px; font-weight: 600; background: transparent;
+                  border: 1px solid var(--border); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#prnBtns button.on { color: var(--fg); border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
 #rRec { color: var(--warn); visibility: hidden; letter-spacing: .04em; }
 #rSpark { display: block; width: 100%; height: 30px; margin-top: 5px; }
 #rSpark line { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 3 3; opacity: .7; vector-effect: non-scaling-stroke; }
@@ -800,7 +806,8 @@ html.dragging, html.dragging * { user-select: none !important; -webkit-user-sele
       </div>
     </div>
     <div id="prn" class="overlay" hidden>
-      <div class="k">Printer</div>
+      <div class="k" id="prnLabel">Printer</div>
+      <div id="prnBtns" role="group" aria-label="Printers: pick one to follow it" hidden></div>
       <div class="ps" id="pState">&ndash;</div>
       <table>
         <tr><td id="pNozzleL">Nozzle</td><td class="v" id="pNozzle">&ndash;</td></tr>
@@ -4839,13 +4846,22 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
     camera.position.sub(pipShiftW); controls.target.sub(pipShiftW); pipShiftW.set(0, 0, 0);
     controls.sync(); controls.update(); dirty = true;
   }
-  function pipAvoid() {
+  const pipUp = () => !!(pip.on && !pipEl.hidden);
+  function pipBox() {                                  // the picture on the stage, with the room kept around it (px)
+    const cr = canvas.getBoundingClientRect(), pr = pipEl.getBoundingClientRect();
+    return [pr.left - cr.left - PIP_ROOM, pr.top - cr.top - PIP_ROOM, pr.right - cr.left + PIP_ROOM, pr.bottom - cr.top + PIP_ROOM];
+  }
+  function pipCut() { const B = job && pipUp() ? printBox() : null; return B ? rectCut(B, pipBox()) : 0; }      // how much of the print the picture covers (px²)
+  /* keepCut: the print stays where it is unless the picture now covers more of it than that (the picture changed its shape for another camera:
+     a view put back exactly as it was left is not moved for that alone) */
+  function pipAvoid(keepCut) {
+    if (typeof keepCut === 'number' && pipCut() <= keepCut + 1) return;
     pipRelease();
     if (!job || !pip.on || pipEl.hidden) return;
-    const cr = canvas.getBoundingClientRect(), pr = pipEl.getBoundingClientRect(), W = cr.width, H = cr.height;
+    const cr = canvas.getBoundingClientRect(), W = cr.width, H = cr.height;
     if (!(W > 0 && H > 0)) return;
     const B = printBox(); if (!B) return;
-    const P = [pr.left - cr.left - PIP_ROOM, pr.top - cr.top - PIP_ROOM, pr.right - cr.left + PIP_ROOM, pr.bottom - cr.top + PIP_ROOM];
+    const P = pipBox();
     if (rectCut(B, P) <= 0) return;                    // clear of it already
     const obst = ['hud', 'viewbtns', 'prn'].map((id) => $(id)).filter((e) => e && !e.hidden && e.offsetParent !== null).map((e) => {
       const q = e.getBoundingClientRect(); return [q.left - cr.left - 8, q.top - cr.top - 8, q.right - cr.left + 8, q.bottom - cr.top + 8]; });
@@ -5782,6 +5798,25 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
     sel.value = list.some((p) => p.id === s.id) ? s.id : '__add';
     sel.hidden = !host || list.length < 1;
     sel.title = 'The printer Live and the camera follow' + (s.name ? ': ' + s.name : '');
+    // the printer card: a button for each printer in place of its heading (two printers or more), the one followed outlined
+    const btns = $('prnBtns'), many = !!host && list.length > 1;
+    btns.textContent = '';
+    if (many) for (const p of list) {
+      const b = document.createElement('button'); b.type = 'button'; b.dataset.id = p.id; b.textContent = p.name || p.id;
+      const on = p.id === s.id;
+      b.classList.toggle('on', on); b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      b.title = on ? 'Following ' + (p.name || p.id) : 'Follow ' + (p.name || p.id) + ': its print, Live and its camera';
+      b.onclick = () => printerPick(p.id);
+      btns.appendChild(b);
+    }
+    btns.hidden = !many; $('prnLabel').hidden = many;
+  }
+  function printerPick(id) {               // a printer's button on the card: follow it (as picking it next to Live does)
+    const s = live.settings || {};
+    if (!id || id === s.id) return;
+    for (const b of $('prnBtns').children) { const on = b.dataset.id === id; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on ? 'true' : 'false'); }      // (outlined at once; the plugin's answer confirms it)
+    $('prnSel').value = id;
+    send({ cmd: 'live_select', id });
   }
   /* Each printer keeps its own print and its own view. Leaving a printer, its print (already read and planned) is kept here, with the moment
      shown, and its view (prefs.viewBy, kept relative to the print as "My view" is). Picking it again puts that print back as it was, without
@@ -5797,18 +5832,36 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
   }
   let viewAfter = null, switchGen = 0;                   // the view of the printer just picked, for the first print shown on it; which switch is the latest
   const r6 = (x) => Math.round(x * 1e6) / 1e6;
-  function viewNow() {                                   // the view on screen, relative to the print (null: nothing to keep)
+  /* The view on screen (null: nothing to keep): relative to the print, for a print of another size, and exactly (x): where the camera stood and
+     looked in the printer's frame, without the room made for the camera picture, with that room (shift), and the bed it was on. A printer
+     picked again is seen exactly as it was left: the bed of an A1 slides with the print, and Live moves the print on while the printer is
+     not shown, so a view kept relative to the print would come back somewhere else. */
+  const bedKey = () => (job ? [job.bed.x0, job.bed.x1, job.bed.y0, job.bed.y1].map((n) => Math.round(n * 100) / 100).join(',') : '');
+  function viewNow() {
     if (!job) return null;
     const f = frameOf(), t = controls.target.clone().sub(pipShiftW), v = camera.position.clone().sub(controls.target), dist = v.length();
     if (!(dist > 1e-6)) return null;
     return { v: viewCur || null, cam: !!camV.on, own: !!camV.own, dir: v.divideScalar(dist).toArray().map(r6), k: r6(dist / f.d),
-             off: [r6((t.x - f.cx) / f.size), r6((t.y - f.cy) / f.size), r6((t.z - f.cz) / f.size)] };
+             off: [r6((t.x - f.cx) / f.size), r6((t.y - f.cy) / f.size), r6((t.z - f.cz) / f.size)],
+             x: { pos: camera.position.clone().sub(pipShiftW).toArray().map(r6), target: t.toArray().map(r6), shift: pipShiftW.toArray().map(r6), pip: pipUp(), bed: bedKey() } };
+  }
+  const exactOf = (v) => (v && v.x && typeof v.x === 'object' && finite3(v.x.pos) && finite3(v.x.target) && finite3(v.x.shift) && v.x.bed === bedKey()
+                          && Math.hypot(v.x.pos[0] - v.x.target[0], v.x.pos[1] - v.x.target[1], v.x.pos[2] - v.x.target[2]) > 1e-6 ? v.x : null);
+  function placeExact(x) {                               // the camera where a kept view had it, with the room it made for the camera picture
+    pipShiftW.set(0, 0, 0);
+    controls.target.fromArray(x.target); camera.position.fromArray(x.pos);
+    const up = pipUp();
+    if (up && x.pip) { pipShiftW.fromArray(x.shift); controls.target.add(pipShiftW); camera.position.add(pipShiftW); }      // (the picture was up then and is now: exactly as it was)
+    camera.updateProjectionMatrix(); controls.sync(); controls.update(); dirty = true;
+    if (up && !x.pip) pipAvoid();                        // (the picture is up now and was not then: room is made for it, as when it is turned on)
   }
   function viewApply(v) {                                // put a view kept with viewNow (a named view as that view, else where it was)
     if (!job || !v || typeof v !== 'object') return;
-    if (v.v && v.v !== 'cam') { frame(v.v); return; }
+    const x = exactOf(v);
+    if (v.v && v.v !== 'cam' && !x) { frame(v.v); return; }
     if (v.cam && camViewOk()) { camViewEnter(); if (v.v === 'cam') return; camV.own = !!v.own; }
     else camViewLeave();
+    if (x) { viewMark(v.v || null); placeExact(x); return; }      // (on the same bed: exactly as it was, with its lens; its view button still lit)
     if (!(finite3(v.dir) && finite3(v.off) && v.k > 0.01 && v.k < 100 && Math.hypot(v.dir[0], v.dir[1], v.dir[2]) > 1e-6)) { if (!camV.on) frame(startView()); return; }
     const f = frameOf(), target = new THREE.Vector3(f.cx + v.off[0] * f.size, f.cy + v.off[1] * f.size, f.cz + v.off[2] * f.size);
     viewMark(null);
@@ -5958,7 +6011,7 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
     const img = $('pipImg');
     if (img.naturalWidth && img.naturalHeight) {
       const r = img.naturalWidth / img.naturalHeight;
-      if (Math.abs(r - pip.ratio) > 0.01) { pip.ratio = r; $('pipView').style.aspectRatio = String(r); pipPlace(); pipAvoid(); }
+      if (Math.abs(r - pip.ratio) > 0.01) { const was = pipCut(); pip.ratio = r; $('pipView').style.aspectRatio = String(r); pipPlace(); pipAvoid(was); }      // (another camera's shape: the print moves only if more of it is under the picture)
     }
   });
   /* Cameras of the X1, H2, P2 and X2 series send H.264 video ({cmd: 'camera_video', codec, frames: [{k: key picture, t: seconds, d: base64
@@ -5978,7 +6031,7 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
           if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
           ctx.drawImage(frame, 0, 0, w, h);
           vid.drawn++;
-          if (w && h && Math.abs(w / h - pip.ratio) > 0.01) { pip.ratio = w / h; $('pipView').style.aspectRatio = String(pip.ratio); pipPlace(); pipAvoid(); }
+          if (w && h && Math.abs(w / h - pip.ratio) > 0.01) { const was = pipCut(); pip.ratio = w / h; $('pipView').style.aspectRatio = String(pip.ratio); pipPlace(); pipAvoid(was); }
           if (!pip.got || cv.hidden) { cv.hidden = false; $('pipImg').removeAttribute('src'); }
           pip.got = true; pip.lastAt = performance.now(); pipMessage('');
         } finally { frame.close(); }
