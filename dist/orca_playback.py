@@ -394,6 +394,7 @@ svg { display: block; }
 .sep { width: 1px; align-self: stretch; background: var(--border); margin: 2px 4px; }
 .muted { color: var(--muted); }
 
+:root { --vbw: 92px; }                                          /* the width of the boxes of buttons at the right of the view; the printer card sits to their left */
 #app { position: absolute; inset: 0; display: flex; flex-direction: column; }
 /* One row, always: the buttons for the view stay at the right whatever the width. What is said on the left (the file, how it was timed, what the
    printer is doing) gives way instead: it is cut off with an ellipsis and read in full by pointing at it (or clicking it, which keeps it up). */
@@ -515,11 +516,22 @@ label.inline { display: inline-flex; align-items: center; gap: 5px; color: var(-
 #legend .row.off { opacity: .35; }
 #legend .row.click { cursor: pointer; }
 /* the buttons at the right of the view, in three small boxes: the camera's angle, the mouse, and what is shown of the model */
-#viewbtns { right: 10px; top: 10px; display: flex; flex-direction: column; gap: 6px; width: 92px; pointer-events: auto; }
+#viewbtns { right: 10px; top: 10px; display: flex; flex-direction: column; gap: 6px; width: var(--vbw); pointer-events: auto; }
 #viewbtns .vgrp { display: flex; flex-direction: column; gap: 3px; padding: 4px; border: 1px solid var(--border); border-radius: 9px;
                   background: var(--glass); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); }
-#viewbtns .vh { font-size: 9.5px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; padding: 0 2px; line-height: 1.2; }
+/* each box's heading folds it away (and opens it again): the heading is all that is left of it */
+#viewbtns .vbody { display: flex; flex-direction: column; gap: 3px; }
+#viewbtns .vgrp.closed .vbody { display: none; }
+#viewbtns button.vh { justify-content: space-between; width: 100%; padding: 0 2px; border: 0; border-radius: 4px; background: transparent;
+                      font-size: 9.5px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; line-height: 1.2; }
+#viewbtns button.vh:hover { color: var(--fg); background: transparent; }
+#viewbtns .vchev { width: 5px; height: 5px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: translateY(-1px) rotate(45deg); flex: none; }
+#viewbtns .vgrp.closed .vchev { transform: rotate(-45deg); }
 #viewbtns .vcols { display: grid; grid-template-columns: 1fr 1fr; gap: 3px; }
+#viewbtns .vslide { display: flex; flex-direction: column; gap: 1px; padding: 2px 2px 0; font-size: 10px; color: var(--muted); }
+#viewbtns .vslide span { color: var(--fg); font-family: var(--mono); }
+#viewbtns .vslide input { width: 100%; margin: 0; accent-color: var(--accent); }
+#viewbtns .vslide.off { opacity: .45; }
 #viewbtns button { background: transparent; border: 1px solid transparent; justify-content: center; min-width: 0; padding: 3px 4px; font-size: 11px; }
 #viewbtns button.on { border-color: var(--accent); }
 #viewbtns select { width: 100%; min-width: 0; padding: 2px 3px; font-size: 11px; }
@@ -688,7 +700,7 @@ kbd { font: 10.5px var(--mono); background: var(--surface-2); border-radius: 4px
            background: linear-gradient(135deg, transparent 50%, rgba(255,255,255,.6) 50%, rgba(255,255,255,.6) 58%, transparent 58%, transparent 72%, rgba(255,255,255,.6) 72%, rgba(255,255,255,.6) 80%, transparent 80%); }
 
 /* printer status card, next to the layer details while Live is on */
-#prn { top: 10px; right: 58px; width: 240px; box-sizing: border-box; background: var(--glass); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+#prn { top: 10px; right: calc(10px + var(--vbw) + 8px); width: 240px; box-sizing: border-box; background: var(--glass); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
        border: 1px solid var(--border); border-radius: 10px; padding: 9px 12px; pointer-events: auto; }
 #prn[hidden] { display: none; }
 #prn .k { color: var(--muted); font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; }
@@ -825,8 +837,8 @@ html.dragging, html.dragging * { user-select: none !important; -webkit-user-sele
       <button id="learnSkip" type="button" disabled aria-pressed="false">Don&rsquo;t learn from this print</button>
     </div>
     <div id="viewbtns" class="overlay" hidden>
-      <div class="vgrp" id="gCamera" role="group" aria-labelledby="gCameraH"><div class="vh" id="gCameraH">Camera</div>
-        <div class="vcols">
+      <div class="vgrp" id="gCamera" role="group" aria-labelledby="gCameraH"><button class="vh" id="gCameraH" aria-expanded="true" aria-controls="gCameraB" title="Fold the Camera box away">Camera<span class="vchev" aria-hidden="true"></span></button>
+        <div class="vbody vcols" id="gCameraB">
           <button id="vIso" title="Isometric view">Iso</button>
           <button id="vTop" title="Top view">Top</button>
           <button id="vFront" title="Front view">Front</button>
@@ -835,10 +847,13 @@ html.dragging, html.dragging * { user-select: none !important; -webkit-user-sele
           <button id="vFit" title="Frame the print">Fit</button>
         </div>
       </div>
-      <div class="vgrp" id="gMouse" role="group" aria-labelledby="gMouseH"><div class="vh" id="gMouseH">Mouse</div>
+      <div class="vgrp" id="gMouse" role="group" aria-labelledby="gMouseH"><button class="vh" id="gMouseH" aria-expanded="true" aria-controls="gMouseB" title="Fold the Mouse box away">Mouse<span class="vchev" aria-hidden="true"></span></button>
+        <div class="vbody" id="gMouseB">
         <button id="vMouse" title="Swap the left and right mouse buttons">L&harr;R</button>
+        </div>
       </div>
-      <div class="vgrp" id="gModel" role="group" aria-labelledby="gModelH"><div class="vh" id="gModelH">Model</div>
+      <div class="vgrp" id="gModel" role="group" aria-labelledby="gModelH"><button class="vh" id="gModelH" aria-expanded="true" aria-controls="gModelB" title="Fold the Model box away">Model<span class="vchev" aria-hidden="true"></span></button>
+        <div class="vbody" id="gModelB">
         <select id="colorSel" title="What the colours of the lines show" aria-label="Color">
           <option value="feature">Line type</option>
           <option value="speed">Actual speed</option>
@@ -854,6 +869,9 @@ html.dragging, html.dragging * { user-select: none !important; -webkit-user-sele
         <button id="tFollow" title="Keep the camera on the nozzle (F)">Follow</button>
         <button id="tFixed" title="Keep the camera, the bed and the print still; only the nozzle moves, even on a bed-slinger (X)">Fixed</button>
         <button id="vGhost" title="Show or hide the ghost of the model" aria-pressed="false">Ghost</button>
+        <label class="vslide" id="ghostFadeL" title="How see-through the ghost of the model is">See-through <span id="ghostFadeV">78%</span>
+          <input type="range" id="ghostFade" min="20" max="95" step="1" value="78" aria-label="How see-through the ghost is, in percent"></label>
+        </div>
       </div>
     </div>
     <div id="legend" class="overlay" hidden></div>
@@ -3243,7 +3261,7 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
 
   /* ------------------------------------------------------------------ preferences */
   const DEFAULT_PREFS = { speed: 10, color: 'feature', travel: false, layerOnly: false, follow: false,
-                          motion: 'auto', lines: 'fat', timing: 'aligned', head: true, gantry: true, shade: 'tube', flags: {}, pauseOnLeave: true, pip: {}, fixed: false, printerCard: true, shadow: false, swapMouse: false, drag: {}, reverseWheel: false, aa: 'browser', soften: false, softenMode: 'off', dbgDir: '', learn: true, learnBackground: true, learnSkip: {}, timeModel: {}, pastLook: 'ghost', timeShow: 'elapsed', view: {}, viewDefault: 'iso', camView: {}, viewBy: {} };
+                          motion: 'auto', lines: 'fat', timing: 'aligned', head: true, gantry: true, shade: 'tube', flags: {}, pauseOnLeave: true, pip: {}, fixed: false, printerCard: true, shadow: false, ghostFade: 78, boxClosed: {}, swapMouse: false, drag: {}, reverseWheel: false, aa: 'browser', soften: false, softenMode: 'off', dbgDir: '', learn: true, learnBackground: true, learnSkip: {}, timeModel: {}, pastLook: 'ghost', timeShow: 'elapsed', view: {}, viewDefault: 'iso', camView: {}, viewBy: {} };
   let prefs = Object.assign({}, DEFAULT_PREFS);
   try { Object.assign(prefs, JSON.parse(localStorage.getItem(PREF_KEY) || '{}')); } catch (e) { /* storage may be off */ }
   let prefTimer = 0;
@@ -3813,7 +3831,10 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
      has open, the tab sending the size and place of the print so it can tell which one this print is, and sends its triangles.
      Only what is still to be printed is drawn: a clipping plane follows the nozzle up, and the printed part below it shows in
      colour; with "Layer only" all of it is drawn. */
-  const SHADOW_ALPHA = 0.22, GHOST_LINE_ALPHA = 0.16, SHADOW_CREASE = 40;       // creases sharper than this (degrees) stay sharp
+  const GHOST_LINE_ALPHA = 0.16, SHADOW_CREASE = 40;       // creases sharper than this (degrees) stay sharp
+  // how solid the ghost of the model is: the See-through slider (20 to 95 %; 78 %, the default, is the 0.22 it always had)
+  const ghostFade = () => { const v = +prefs.ghostFade; return Math.round(Math.min(95, Math.max(20, isFinite(v) ? v : 78))); };
+  const shadowAlpha = () => 1 - ghostFade() / 100;
   let modelSeq = 0, modelIn = null;
   function shadowRGB(rgb) {        // the filament's colour, nudged away from the background when it would vanish into it (black on dark, white on light)
     const bg = scene.background, bgl = bg && typeof bg.r === 'number' ? bg.r * 0.299 + bg.g * 0.587 + bg.b * 0.114 : 0;
@@ -3870,7 +3891,7 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
     const cols = String(job.config.filament_colour || job.config.extruder_colour || '').split(/[;,]/).map((s) => s.trim()).filter(Boolean);
     const rgb = shadowRGB(hexRGB(cols[R.modelTool] || '#9aa3ab'));
     R.shadowPlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 1e6);
-    R.shadowMat = new THREE.MeshLambertMaterial({ color: new THREE.Color(rgb[0], rgb[1], rgb[2]), transparent: true, opacity: SHADOW_ALPHA,
+    R.shadowMat = new THREE.MeshLambertMaterial({ color: new THREE.Color(rgb[0], rgb[1], rgb[2]), transparent: true, opacity: shadowAlpha(),
                                                   side: THREE.FrontSide, depthWrite: false, clippingPlanes: [R.shadowPlane] });
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(R.modelCorners.positions, 3));
@@ -4600,7 +4621,7 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
     $('timingSel').value = prefs.timing; showSpeed(); $('learnChk').checked = prefs.learn !== false; $('bgLearnChk').checked = prefs.learnBackground !== false; $('bgLearnChk').disabled = prefs.learn === false; renderLearn();
     $('pauseLeaveChk').checked = prefs.pauseOnLeave !== false; $('prnChk').checked = prefs.printerCard !== false;
     $('dbgDir').value = typeof prefs.dbgDir === 'string' ? prefs.dbgDir : '';
-    syncMouse(); $('headChk').checked = prefs.head !== false; $('gantryChk').checked = prefs.gantry !== false; syncShadow(); $('pastSel').value = pastLook();
+    syncMouse(); syncBoxes(); $('headChk').checked = prefs.head !== false; $('gantryChk').checked = prefs.gantry !== false; syncShadow(); $('pastSel').value = pastLook();
     $('timeShowSel').value = prefs.timeShow === 'remaining' ? 'remaining' : 'elapsed';
     $('viewSel').value = startView(); $('viewSel').disabled = !savedView(); $('viewClear').disabled = !savedView(); if (viewCur === 'custom' && !savedView()) viewMark(null);
     $('vMine').title = savedView() ? 'Your saved view (Shift-click saves the current view as your own)' : 'Your own view: set the camera the way you want, then Shift-click here to save it';
@@ -4684,7 +4705,8 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
   $('wheelRevChk').onchange = () => { prefs.reverseWheel = $('wheelRevChk').checked; savePrefs(); syncMouse(); };
   $('vMouse').onclick = () => { const m = C.dragMap(prefs.drag, prefs.swapMouse); setDrag('left', m.right); setDrag('right', m.left); };
   $('pastSel').onchange = () => { prefs.pastLook = $('pastSel').value; savePrefs(); R.pastDirty = true; if (job) updateScene(true); };
-  /* The ghost of the model (the shadow): the option in Options and the Ghost button under L<->R turn it on and off, and always show the same */
+  /* The ghost of the model (the shadow): the option in Options and the Ghost button in the Model box turn it on and off, and always show
+     the same. The See-through slider under the button sets how see-through it is; it is greyed out while there is no ghost to see. */
   /* The button is greyed out when there is no model to show: no print open, the page is not running in OrcaSlicer (the model comes from
      the plugin), or the model was asked for and none was found. Until it is asked for (the ghost off), whether there is one is not known,
      so the button stays usable. After a failure the option in Options, switched off and on, looks again. */
@@ -4699,6 +4721,9 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
     g.title = none ? 'No model to show: ' + none + (R.modelState === 'failed' ? '. To look again, switch \u201cShow a shadow of the whole model\u201d in Options off and on' : '')
       : (on ? 'The ghost of the model is shown: click to hide it' : 'The ghost of the model is hidden: click to show it')
         + ' (the same as \u201cShow a shadow of the whole model\u201d in Options)';
+    const f = ghostFade(), sl = $('ghostFade');
+    sl.value = f; $('ghostFadeV').textContent = f + '%';
+    sl.disabled = !!none || !on; $('ghostFadeL').classList.toggle('off', sl.disabled);
   }
   function setShadow(on) {
     prefs.shadow = !!on; savePrefs();
@@ -4708,6 +4733,24 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
   }
   $('shadowChk').onchange = () => setShadow($('shadowChk').checked);
   $('vGhost').onclick = () => setShadow(!prefs.shadow);
+  $('ghostFade').oninput = () => {
+    prefs.ghostFade = +$('ghostFade').value; $('ghostFadeV').textContent = ghostFade() + '%';
+    if (R.shadowMat) { R.shadowMat.opacity = shadowAlpha(); dirty = true; }
+    savePrefs();
+  };
+  /* The boxes of buttons at the right of the view fold away with a click on their heading, and open again the same way; remembered */
+  const BOX_NAMES = { gCamera: 'Camera', gMouse: 'Mouse', gModel: 'Model' };
+  function syncBoxes() {
+    const closed = prefs.boxClosed || {};
+    for (const id in BOX_NAMES) {
+      const shut = !!closed[id], h = $(id + 'H');
+      $(id).classList.toggle('closed', shut); h.setAttribute('aria-expanded', shut ? 'false' : 'true');
+      h.title = (shut ? 'Open the ' : 'Fold away the ') + BOX_NAMES[id] + ' box';
+    }
+  }
+  for (const id in BOX_NAMES) $(id + 'H').onclick = () => {
+    prefs.boxClosed = Object.assign({}, prefs.boxClosed, { [id]: !(prefs.boxClosed || {})[id] }); savePrefs(); syncBoxes();
+  };
   $('shadeSel').onchange = () => { prefs.shade = $('shadeSel').value; savePrefs(); recolor(); };
   $('aaSel').onchange = () => { prefs.aa = $('aaSel').value; savePrefs(); $('aaNote').textContent = aaCaption(); aaChanged(); };
   $('softSel').onchange = () => { const m = $('softSel').value; prefs.softenMode = m; prefs.soften = m !== 'off'; savePrefs(); aaChanged(); };
@@ -7383,7 +7426,7 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
                          _noShell(on) { if (on && !R.shellSave) { R.shellSave = R.shell; R.shell = { keep: new Uint8Array(R.segMove.length), before: new Uint32Array(R.segMove.length + 1), count: 0 }; }
                                         else if (!on && R.shellSave) { R.shell = R.shellSave; R.shellSave = null; }
                                         R.pastDirty = true; if (job) updateScene(true); },          // tests: a print with no shell lines in it
-                         _shadow() { return { total: R.shadowTotal, clipZ: R.shadowClip, shown: R.shadowShown, built: !!R.shadow, state: R.modelState, key: R.modelKey, tool: R.modelTool }; },
+                         _shadow() { return { total: R.shadowTotal, clipZ: R.shadowClip, shown: R.shadowShown, built: !!R.shadow, alpha: R.shadowMat ? R.shadowMat.opacity : null, state: R.modelState, key: R.modelKey, tool: R.modelTool }; },
                          _cam() { const d = controls.target.clone().sub(camera.position); return { pos: camera.position.toArray(), posBed: camera.position.clone().sub(bedGroup.position).toArray(), dist: d.length(), dir: d.normalize().toArray(), up: new THREE.Vector3().setFromMatrixColumn(camera.matrix, 1).toArray(), pivot: controls._pivot().sub(bedGroup.position).toArray() }; },
                          _project(pt) { camera.updateMatrixWorld(); const v = new THREE.Vector3(pt[0], pt[1], pt[2]).add(bedGroup.position).project(camera); const r = canvas.getBoundingClientRect();
                                         return [r.left + (v.x + 1) / 2 * r.width, r.top + (1 - v.y) / 2 * r.height]; },

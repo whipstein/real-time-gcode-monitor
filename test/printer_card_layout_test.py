@@ -14,9 +14,14 @@ assert 'min-width' not in rule and 'max-width' not in rule
 assert re.search(r'#prn table \{[^}]*table-layout: fixed', html, re.S), 'fixed table layout: a long value cannot widen the card'
 assert re.search(r'#prn \.ps \{[^}]*white-space: nowrap[^}]*text-overflow: ellipsis', html, re.S), 'a long status is cut, not wrapped (its height would change)'
 assert re.search(r'#prn td \{[^}]*white-space: nowrap[^}]*text-overflow: ellipsis', html, re.S), 'rows stay one line'
-right = int(re.search(r'right: (\d+)px', rule).group(1))
-view = int(re.search(r'#viewbtns \{ right: (\d+)px', html).group(1))
-assert right > view + 30, 'the card clears the view buttons on its right'
+# the boxes of view buttons are --vbw wide; the card's right is in pixels or a sum of pixels and that width (calc)
+vbw = int(re.search(r'--vbw: (\d+)px', html).group(1))
+px = lambda e: sum(int(n) for n in re.findall(r'(\d+)px', e.replace('var(--vbw)', f'{vbw}px')))
+right = px(re.search(r'right: ([^;]+);', rule).group(1))
+vrule = re.search(r'#viewbtns \{([^}]*)\}', html).group(1)
+view = px(re.search(r'right: ([^;]+);', vrule).group(1))
+assert 'width: var(--vbw)' in vrule, 'the boxes are --vbw wide'
+assert right >= view + vbw + 4, ('the card clears the boxes of view buttons on its right', right, view, vbw)
 for fan_id in ('pFanPart', 'pFanAux', 'pFanChamber'):
     assert f'id="{fan_id}"' in html, f'each fan has its own row ({fan_id})'
 assert 'id="pFans"' not in html, 'the fans are not squeezed onto one line'

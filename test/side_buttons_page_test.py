@@ -1,7 +1,8 @@
-"""The buttons at the right of the view, in three small boxes: Camera (Iso, Top, Front, Cam, Mine, Fit), Mouse (L<->R) and Model (Color,
+"""The buttons at the right of the view, in three small boxes that fold away from their headings: Camera (Iso, Top, Front, Cam, Mine, Fit), Mouse (L<->R) and Model (Color,
 Travel, Layer only, Follow, Fixed, Ghost); the top bar keeps only Export and Options. The Ghost button shows and hides the ghost of the
 model (the shadow), the same as the option in Options, and the two always agree; it is lit while the ghost is on and greyed out when
-there is no model to show. Browser test; run after `python3 build.py`."""
+there is no model to show; the See-through slider under it sets how see-through the ghost is. The printer card sits to the left of
+the boxes. Browser test; run after `python3 build.py`."""
 import base64, struct
 from playwright.sync_api import sync_playwright
 
@@ -43,9 +44,10 @@ with sync_playwright() as p:
     ev("t=>PlaybackApp.loadText(t,{name:'A1 print.gcode'})", A1); pg.wait_for_timeout(800)
 
     # ---- the three boxes
-    got = ev("()=>Object.fromEntries([...document.getElementById('viewbtns').children].map(g => [g.id, [...g.querySelectorAll('button, select')].map(e => e.id)]))")
+    got = ev("()=>Object.fromEntries([...document.getElementById('viewbtns').children].map(g => [g.id, [...g.querySelectorAll('.vbody button, .vbody select')].map(e => e.id)]))")
     assert got == GROUPS, ('the buttons are in their three boxes, in order', got)
     heads = ev("()=>[...document.querySelectorAll('#viewbtns .vgrp > .vh')].map(e => e.textContent)")
+    assert ev("()=>document.querySelector('#gModelB #ghostFade').type") == 'range', 'the See-through slider is in the Model box'
     assert heads == ['Camera', 'Mouse', 'Model'], heads
     in_top = ev("ids=>ids.filter(id => document.getElementById('top').contains(document.getElementById(id)))", sum(GROUPS.values(), []))
     assert in_top == [], ('none of them is left in the top bar', in_top)
@@ -53,7 +55,7 @@ with sync_playwright() as p:
     rects = ev("""()=>{ const R = (e) => { const r = e.getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom]; };
         const st = R(document.getElementById('stage'));
         return { stage: st, groups: [...document.querySelectorAll('#viewbtns .vgrp')].map(g => ({ box: R(g), border: getComputedStyle(g).borderTopWidth,
-                 kids: [...g.querySelectorAll('button, select')].map(R) })) }; }""")
+                 kids: [...g.querySelectorAll('.vbody button, .vbody select')].map(R) })) }; }""")
     st, gs = rects['stage'], rects['groups']
     for g in gs:
         x0, y0, x1, y1 = g['box']
@@ -67,6 +69,36 @@ with sync_playwright() as p:
     cam = gs[0]['kids']
     assert abs(cam[0][1] - cam[1][1]) < 1 and cam[1][0] > cam[0][2], ('the camera buttons in two columns: Iso and Top side by side', cam[:2])
     print('three boxes: Camera, Mouse and Model, with the top bar\'s buttons moved over: ok')
+
+    # ---- each box folds away with a click on its heading, and opens again; remembered
+    box = lambda id: ev("""id=>{ const g = document.getElementById(id), h = document.getElementById(id + 'H'), b = document.getElementById(id + 'B'), r = g.getBoundingClientRect();
+        return { closed: g.classList.contains('closed'), exp: h.getAttribute('aria-expanded'), body: b.offsetParent !== null, h: r.height, head: h.offsetParent !== null,
+                 title: h.title, saved: !!((window.__got.filter(m => m.cmd === 'save_prefs').pop() || {prefs: {}}).prefs.boxClosed || {})[id] }; }""", id)
+    tall = ev("()=>document.getElementById('viewbtns').getBoundingClientRect().height")
+    for gid in ('gCamera', 'gMouse', 'gModel'):
+        o = box(gid); assert not o['closed'] and o['exp'] == 'true' and o['body'] and 'Fold' in o['title'], (gid, 'open to begin with', o)
+        pg.click('#' + gid + 'H'); settle()
+        c = box(gid)
+        assert c['closed'] and c['exp'] == 'false' and not c['body'] and c['head'] and c['h'] < o['h'] - 10 and c['saved'] and 'Open' in c['title'], (gid, 'folded: only its heading is left', c)
+        pg.click('#' + gid + 'H'); settle()
+        o2 = box(gid); assert not o2['closed'] and o2['body'] and abs(o2['h'] - o['h']) < 1 and not o2['saved'], (gid, 'opened again as it was', o2)
+    pg.click('#gCameraH'); pg.click('#gModelH'); settle()
+    assert ev("()=>document.getElementById('viewbtns').getBoundingClientRect().height") < tall - 150, 'folded boxes take less room'
+    assert ev("()=>document.getElementById('vIso').offsetParent") is None, 'a folded box\'s buttons are out of the way'
+    ev("()=>PlaybackApp.setPrefs({boxClosed: {gMouse: true}})"); settle()
+    assert [box(g)['closed'] for g in ('gCamera', 'gMouse', 'gModel')] == [False, True, False], 'settings put back (an import, the next start): the boxes follow'
+    ev("()=>PlaybackApp.setPrefs({boxClosed: {}})"); settle()
+    print('each box folds away and opens again from its heading, and is remembered: ok')
+
+    # ---- the printer card sits to the left of the boxes, never over them
+    ev("()=>{ document.getElementById('prn').hidden = false; }")
+    for w in (1300, 1000, 820):
+        pg.set_viewport_size({'width': w, 'height': 800}); pg.wait_for_timeout(250)
+        r = ev("()=>{ const a = document.getElementById('prn').getBoundingClientRect(), v = document.getElementById('viewbtns').getBoundingClientRect(), h = document.getElementById('hud').getBoundingClientRect(); return [a.left, a.right, v.left, h.right]; }")
+        assert r[1] <= r[2] - 4, (w, 'the printer card ends left of the boxes', r)
+        assert r[0] >= r[3] - 1 or w < 820, (w, 'and right of the info box', r)
+    pg.set_viewport_size({'width': 1300, 'height': 800}); ev("()=>{ document.getElementById('prn').hidden = true; }"); settle()
+    print('the printer card sits beside the boxes, not over them: ok')
 
     # ---- the moved buttons still work where they are now
     lit = lambda id: ev("id=>document.getElementById(id).classList.contains('on')", id)
@@ -95,10 +127,23 @@ with sync_playwright() as p:
     s = state()
     assert s['lit'] and s['pressed'] == 'true' and s['chk'] and s['pref'], ('on: lit, the option in Options ticked, and kept', s)
     assert s['asks'] >= 1 and s['built'] and s['shown'], ('turning it on asks for the model and draws the ghost', s)
+    # the See-through slider: usable while the ghost is shown; 78 % (an opacity of 0.22, as it always was) to begin with
+    fade = lambda: ev("()=>({ dis: document.getElementById('ghostFade').disabled, v: +document.getElementById('ghostFade').value, label: document.getElementById('ghostFadeV').textContent, alpha: PlaybackApp._shadow().alpha })")
+    f = fade(); assert not f['dis'] and f['v'] == 78 and f['label'] == '78%' and abs(f['alpha'] - 0.22) < 1e-6, ('the slider at its default', f)
+    ev("()=>{ const s = document.getElementById('ghostFade'); s.value = 40; s.dispatchEvent(new Event('input')); }"); settle()
+    f = fade(); assert f['label'] == '40%' and abs(f['alpha'] - 0.60) < 1e-6, ('40 % see-through: the ghost at 0.6', f)
+    assert ev("()=>window.__got.filter(m => m.cmd === 'save_prefs').pop().prefs.ghostFade") == 40, 'kept'
+    ev("()=>{ const s = document.getElementById('ghostFade'); s.value = 95; s.dispatchEvent(new Event('input')); }"); settle()
+    f = fade(); assert f['label'] == '95%' and abs(f['alpha'] - 0.05) < 1e-6, ('95 %: barely there', f)
+    ev("()=>PlaybackApp.setPrefs({ghostFade: 300})"); settle()
+    assert fade()['label'] == '95%', 'a stored value out of range is kept inside it'
+    ev("()=>{ const s = document.getElementById('ghostFade'); s.value = 55; s.dispatchEvent(new Event('input')); }"); settle()
+    print('the See-through slider sets how see-through the ghost is: ok')
     assert 'shown' in s['title'], s['title']
     pg.click('#vGhost'); settle()
     s = state()
     assert not s['lit'] and s['pressed'] == 'false' and not s['chk'] and not s['pref'] and not s['shown'], ('off again: hidden and unticked', s)
+    assert ev("()=>document.getElementById('ghostFade').disabled") and ev("()=>document.getElementById('ghostFadeL').classList.contains('off')"), 'the ghost off: the slider greyed out'
     ev("()=>{ const c = document.getElementById('shadowChk'); c.checked = true; c.onchange(); }"); settle()
     s = state(); assert s['lit'] and s['shown'], ('ticked in Options: the button lights and the ghost is back', s)
     ev("()=>{ const c = document.getElementById('shadowChk'); c.checked = false; c.onchange(); }"); settle()
@@ -117,6 +162,7 @@ with sync_playwright() as p:
     s = state()
     assert s['dis'] and not s['lit'] and s['pressed'] == 'false' and not s['shown'], ('no model found: greyed out, not lit', s)
     assert 'No model to show' in s['title'] and 'No model in this plate file' in s['title'] and 'Options' in s['title'], s['title']
+    assert fade()['dis'], 'no model: the slider is greyed out too'
     assert s['chk'], ('the option stays as it was set', s)
     pg.click('#vGhost', force=True); settle(); assert state()['asks'] == s['asks'], 'a greyed-out button does nothing'
     ev("()=>{ window.__noModel = false; const c = document.getElementById('shadowChk'); c.checked = false; c.onchange(); c.checked = true; c.onchange(); }"); settle()
@@ -127,6 +173,7 @@ with sync_playwright() as p:
     ev("()=>{ window.__noModel = false; }")
     ev("t=>PlaybackApp.loadText(t,{name:'A1 print.gcode'})", A1); pg.wait_for_timeout(900)
     s = state(); assert not s['dis'] and s['lit'] and s['shown'], ('the next print with a model: usable again', s)
+    f = fade(); assert not f['dis'] and f['v'] == 55 and abs(f['alpha'] - 0.45) < 1e-6, ('a new print\'s ghost is drawn as see-through as it was set', f)
     print('no model: the Ghost button is greyed out and says why: ok')
     assert errs == [], errs
     pg.close()

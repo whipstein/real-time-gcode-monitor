@@ -11,7 +11,7 @@
 
   /* ------------------------------------------------------------------ preferences */
   const DEFAULT_PREFS = { speed: 10, color: 'feature', travel: false, layerOnly: false, follow: false,
-                          motion: 'auto', lines: 'fat', timing: 'aligned', head: true, gantry: true, shade: 'tube', flags: {}, pauseOnLeave: true, pip: {}, fixed: false, printerCard: true, shadow: false, swapMouse: false, drag: {}, reverseWheel: false, aa: 'browser', soften: false, softenMode: 'off', dbgDir: '', learn: true, learnBackground: true, learnSkip: {}, timeModel: {}, pastLook: 'ghost', timeShow: 'elapsed', view: {}, viewDefault: 'iso', camView: {}, viewBy: {} };
+                          motion: 'auto', lines: 'fat', timing: 'aligned', head: true, gantry: true, shade: 'tube', flags: {}, pauseOnLeave: true, pip: {}, fixed: false, printerCard: true, shadow: false, ghostFade: 78, boxClosed: {}, swapMouse: false, drag: {}, reverseWheel: false, aa: 'browser', soften: false, softenMode: 'off', dbgDir: '', learn: true, learnBackground: true, learnSkip: {}, timeModel: {}, pastLook: 'ghost', timeShow: 'elapsed', view: {}, viewDefault: 'iso', camView: {}, viewBy: {} };
   let prefs = Object.assign({}, DEFAULT_PREFS);
   try { Object.assign(prefs, JSON.parse(localStorage.getItem(PREF_KEY) || '{}')); } catch (e) { /* storage may be off */ }
   let prefTimer = 0;
@@ -581,7 +581,10 @@
      has open, the tab sending the size and place of the print so it can tell which one this print is, and sends its triangles.
      Only what is still to be printed is drawn: a clipping plane follows the nozzle up, and the printed part below it shows in
      colour; with "Layer only" all of it is drawn. */
-  const SHADOW_ALPHA = 0.22, GHOST_LINE_ALPHA = 0.16, SHADOW_CREASE = 40;       // creases sharper than this (degrees) stay sharp
+  const GHOST_LINE_ALPHA = 0.16, SHADOW_CREASE = 40;       // creases sharper than this (degrees) stay sharp
+  // how solid the ghost of the model is: the See-through slider (20 to 95 %; 78 %, the default, is the 0.22 it always had)
+  const ghostFade = () => { const v = +prefs.ghostFade; return Math.round(Math.min(95, Math.max(20, isFinite(v) ? v : 78))); };
+  const shadowAlpha = () => 1 - ghostFade() / 100;
   let modelSeq = 0, modelIn = null;
   function shadowRGB(rgb) {        // the filament's colour, nudged away from the background when it would vanish into it (black on dark, white on light)
     const bg = scene.background, bgl = bg && typeof bg.r === 'number' ? bg.r * 0.299 + bg.g * 0.587 + bg.b * 0.114 : 0;
@@ -638,7 +641,7 @@
     const cols = String(job.config.filament_colour || job.config.extruder_colour || '').split(/[;,]/).map((s) => s.trim()).filter(Boolean);
     const rgb = shadowRGB(hexRGB(cols[R.modelTool] || '#9aa3ab'));
     R.shadowPlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 1e6);
-    R.shadowMat = new THREE.MeshLambertMaterial({ color: new THREE.Color(rgb[0], rgb[1], rgb[2]), transparent: true, opacity: SHADOW_ALPHA,
+    R.shadowMat = new THREE.MeshLambertMaterial({ color: new THREE.Color(rgb[0], rgb[1], rgb[2]), transparent: true, opacity: shadowAlpha(),
                                                   side: THREE.FrontSide, depthWrite: false, clippingPlanes: [R.shadowPlane] });
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(R.modelCorners.positions, 3));
@@ -1368,7 +1371,7 @@
     $('timingSel').value = prefs.timing; showSpeed(); $('learnChk').checked = prefs.learn !== false; $('bgLearnChk').checked = prefs.learnBackground !== false; $('bgLearnChk').disabled = prefs.learn === false; renderLearn();
     $('pauseLeaveChk').checked = prefs.pauseOnLeave !== false; $('prnChk').checked = prefs.printerCard !== false;
     $('dbgDir').value = typeof prefs.dbgDir === 'string' ? prefs.dbgDir : '';
-    syncMouse(); $('headChk').checked = prefs.head !== false; $('gantryChk').checked = prefs.gantry !== false; syncShadow(); $('pastSel').value = pastLook();
+    syncMouse(); syncBoxes(); $('headChk').checked = prefs.head !== false; $('gantryChk').checked = prefs.gantry !== false; syncShadow(); $('pastSel').value = pastLook();
     $('timeShowSel').value = prefs.timeShow === 'remaining' ? 'remaining' : 'elapsed';
     $('viewSel').value = startView(); $('viewSel').disabled = !savedView(); $('viewClear').disabled = !savedView(); if (viewCur === 'custom' && !savedView()) viewMark(null);
     $('vMine').title = savedView() ? 'Your saved view (Shift-click saves the current view as your own)' : 'Your own view: set the camera the way you want, then Shift-click here to save it';
@@ -1452,7 +1455,8 @@
   $('wheelRevChk').onchange = () => { prefs.reverseWheel = $('wheelRevChk').checked; savePrefs(); syncMouse(); };
   $('vMouse').onclick = () => { const m = C.dragMap(prefs.drag, prefs.swapMouse); setDrag('left', m.right); setDrag('right', m.left); };
   $('pastSel').onchange = () => { prefs.pastLook = $('pastSel').value; savePrefs(); R.pastDirty = true; if (job) updateScene(true); };
-  /* The ghost of the model (the shadow): the option in Options and the Ghost button under L<->R turn it on and off, and always show the same */
+  /* The ghost of the model (the shadow): the option in Options and the Ghost button in the Model box turn it on and off, and always show
+     the same. The See-through slider under the button sets how see-through it is; it is greyed out while there is no ghost to see. */
   /* The button is greyed out when there is no model to show: no print open, the page is not running in OrcaSlicer (the model comes from
      the plugin), or the model was asked for and none was found. Until it is asked for (the ghost off), whether there is one is not known,
      so the button stays usable. After a failure the option in Options, switched off and on, looks again. */
@@ -1467,6 +1471,9 @@
     g.title = none ? 'No model to show: ' + none + (R.modelState === 'failed' ? '. To look again, switch \u201cShow a shadow of the whole model\u201d in Options off and on' : '')
       : (on ? 'The ghost of the model is shown: click to hide it' : 'The ghost of the model is hidden: click to show it')
         + ' (the same as \u201cShow a shadow of the whole model\u201d in Options)';
+    const f = ghostFade(), sl = $('ghostFade');
+    sl.value = f; $('ghostFadeV').textContent = f + '%';
+    sl.disabled = !!none || !on; $('ghostFadeL').classList.toggle('off', sl.disabled);
   }
   function setShadow(on) {
     prefs.shadow = !!on; savePrefs();
@@ -1476,6 +1483,24 @@
   }
   $('shadowChk').onchange = () => setShadow($('shadowChk').checked);
   $('vGhost').onclick = () => setShadow(!prefs.shadow);
+  $('ghostFade').oninput = () => {
+    prefs.ghostFade = +$('ghostFade').value; $('ghostFadeV').textContent = ghostFade() + '%';
+    if (R.shadowMat) { R.shadowMat.opacity = shadowAlpha(); dirty = true; }
+    savePrefs();
+  };
+  /* The boxes of buttons at the right of the view fold away with a click on their heading, and open again the same way; remembered */
+  const BOX_NAMES = { gCamera: 'Camera', gMouse: 'Mouse', gModel: 'Model' };
+  function syncBoxes() {
+    const closed = prefs.boxClosed || {};
+    for (const id in BOX_NAMES) {
+      const shut = !!closed[id], h = $(id + 'H');
+      $(id).classList.toggle('closed', shut); h.setAttribute('aria-expanded', shut ? 'false' : 'true');
+      h.title = (shut ? 'Open the ' : 'Fold away the ') + BOX_NAMES[id] + ' box';
+    }
+  }
+  for (const id in BOX_NAMES) $(id + 'H').onclick = () => {
+    prefs.boxClosed = Object.assign({}, prefs.boxClosed, { [id]: !(prefs.boxClosed || {})[id] }); savePrefs(); syncBoxes();
+  };
   $('shadeSel').onchange = () => { prefs.shade = $('shadeSel').value; savePrefs(); recolor(); };
   $('aaSel').onchange = () => { prefs.aa = $('aaSel').value; savePrefs(); $('aaNote').textContent = aaCaption(); aaChanged(); };
   $('softSel').onchange = () => { const m = $('softSel').value; prefs.softenMode = m; prefs.soften = m !== 'off'; savePrefs(); aaChanged(); };
@@ -4151,7 +4176,7 @@
                          _noShell(on) { if (on && !R.shellSave) { R.shellSave = R.shell; R.shell = { keep: new Uint8Array(R.segMove.length), before: new Uint32Array(R.segMove.length + 1), count: 0 }; }
                                         else if (!on && R.shellSave) { R.shell = R.shellSave; R.shellSave = null; }
                                         R.pastDirty = true; if (job) updateScene(true); },          // tests: a print with no shell lines in it
-                         _shadow() { return { total: R.shadowTotal, clipZ: R.shadowClip, shown: R.shadowShown, built: !!R.shadow, state: R.modelState, key: R.modelKey, tool: R.modelTool }; },
+                         _shadow() { return { total: R.shadowTotal, clipZ: R.shadowClip, shown: R.shadowShown, built: !!R.shadow, alpha: R.shadowMat ? R.shadowMat.opacity : null, state: R.modelState, key: R.modelKey, tool: R.modelTool }; },
                          _cam() { const d = controls.target.clone().sub(camera.position); return { pos: camera.position.toArray(), posBed: camera.position.clone().sub(bedGroup.position).toArray(), dist: d.length(), dir: d.normalize().toArray(), up: new THREE.Vector3().setFromMatrixColumn(camera.matrix, 1).toArray(), pivot: controls._pivot().sub(bedGroup.position).toArray() }; },
                          _project(pt) { camera.updateMatrixWorld(); const v = new THREE.Vector3(pt[0], pt[1], pt[2]).add(bedGroup.position).project(camera); const r = canvas.getBoundingClientRect();
                                         return [r.left + (v.x + 1) / 2 * r.width, r.top + (1 - v.y) / 2 * r.height]; },

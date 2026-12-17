@@ -1,6 +1,9 @@
 # Changelog
 
 ## Unreleased
+- The boxes of buttons at the right of the view fold away with a click on their heading (and open again the same way); which are folded is remembered
+- The printer card sits to the left of the boxes instead of over them
+- A **See-through** slider under the Ghost button sets how see-through the ghost of the model is (20 to 95 %; 78 %, the default, is how it always looked); remembered, and greyed out while there is no ghost to see
 - The buttons at the right of the view are grouped in three small boxes: Camera (Iso, Top, Front, Cam, Mine, Fit), Mouse (L↔R) and Model. Color, Travel, Layer only, Follow and Fixed moved from the top bar into the Model box, with Ghost; the top bar keeps Export and Options. The legend stays clear of the boxes in a short window
 - The Ghost button is greyed out when there is no model to show (no print open, the page not in OrcaSlicer, or none found for the print), and its tooltip says why
 - A **Ghost** button (in the Model box at the right of the view) shows and hides the ghost of the model in one click (the same as the shadow option in Options; lit while it is on)
