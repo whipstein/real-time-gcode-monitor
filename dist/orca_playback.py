@@ -842,6 +842,7 @@ html.dragging, html.dragging * { user-select: none !important; -webkit-user-sele
       <button id="vMine" title="Your own view">Mine</button>
       <button id="vFit" title="Frame the print">Fit</button>
       <button id="vMouse" title="Swap the left and right mouse buttons">L&harr;R</button>
+      <button id="vGhost" title="Show or hide the ghost of the model" aria-pressed="false">Ghost</button>
     </div>
     <div id="legend" class="overlay" hidden></div>
     <div id="chg" class="overlay" hidden>
@@ -4585,7 +4586,7 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
     $('timingSel').value = prefs.timing; showSpeed(); $('learnChk').checked = prefs.learn !== false; $('bgLearnChk').checked = prefs.learnBackground !== false; $('bgLearnChk').disabled = prefs.learn === false; renderLearn();
     $('pauseLeaveChk').checked = prefs.pauseOnLeave !== false; $('prnChk').checked = prefs.printerCard !== false;
     $('dbgDir').value = typeof prefs.dbgDir === 'string' ? prefs.dbgDir : '';
-    syncMouse(); $('headChk').checked = prefs.head !== false; $('gantryChk').checked = prefs.gantry !== false; $('shadowChk').checked = !!prefs.shadow; $('pastSel').value = pastLook();
+    syncMouse(); $('headChk').checked = prefs.head !== false; $('gantryChk').checked = prefs.gantry !== false; syncShadow(); $('pastSel').value = pastLook();
     $('timeShowSel').value = prefs.timeShow === 'remaining' ? 'remaining' : 'elapsed';
     $('viewSel').value = startView(); $('viewSel').disabled = !savedView(); $('viewClear').disabled = !savedView(); if (viewCur === 'custom' && !savedView()) viewMark(null);
     $('vMine').title = savedView() ? 'Your saved view (Shift-click saves the current view as your own)' : 'Your own view: set the camera the way you want, then Shift-click here to save it';
@@ -4669,7 +4670,21 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
   $('wheelRevChk').onchange = () => { prefs.reverseWheel = $('wheelRevChk').checked; savePrefs(); syncMouse(); };
   $('vMouse').onclick = () => { const m = C.dragMap(prefs.drag, prefs.swapMouse); setDrag('left', m.right); setDrag('right', m.left); };
   $('pastSel').onchange = () => { prefs.pastLook = $('pastSel').value; savePrefs(); R.pastDirty = true; if (job) updateScene(true); };
-  $('shadowChk').onchange = () => { prefs.shadow = $('shadowChk').checked; savePrefs(); if (prefs.shadow && R.modelState === 'failed') R.modelState = null; updateScene(true); };
+  /* The ghost of the model (the shadow): the option in Options and the Ghost button under L<->R turn it on and off, and always show the same */
+  function syncShadow() {
+    const on = !!prefs.shadow;
+    $('shadowChk').checked = on;
+    $('vGhost').classList.toggle('on', on); $('vGhost').setAttribute('aria-pressed', on ? 'true' : 'false');
+    $('vGhost').title = (on ? 'The ghost of the model is shown: click to hide it' : 'The ghost of the model is hidden: click to show it')
+      + ' (the same as \u201cShow a shadow of the whole model\u201d in Options)';
+  }
+  function setShadow(on) {
+    prefs.shadow = !!on; savePrefs(); syncShadow();
+    if (prefs.shadow && R.modelState === 'failed') R.modelState = null;      // asked for again: try to get the model once more
+    updateScene(true);
+  }
+  $('shadowChk').onchange = () => setShadow($('shadowChk').checked);
+  $('vGhost').onclick = () => setShadow(!prefs.shadow);
   $('shadeSel').onchange = () => { prefs.shade = $('shadeSel').value; savePrefs(); recolor(); };
   $('aaSel').onchange = () => { prefs.aa = $('aaSel').value; savePrefs(); $('aaNote').textContent = aaCaption(); aaChanged(); };
   $('softSel').onchange = () => { const m = $('softSel').value; prefs.softenMode = m; prefs.soften = m !== 'off'; savePrefs(); aaChanged(); };
