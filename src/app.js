@@ -356,7 +356,7 @@
     shadow: null,               // faint ghost of the model itself (its real mesh): only what is above the nozzle is drawn
     shadowMat: null, shadowPlane: null, shadowTotal: 0, shadowClip: 0, shadowShown: false,
     modelState: null,           // the model for the shadow: null (not asked), 'asking', 'ok' or 'failed'
-    modelKey: '', modelCorners: null, modelTool: 0,
+    modelKey: '', modelCorners: null, modelTool: 0, modelWhy: '',     // modelWhy: why there is none, when it failed
   };
   let lineMat = null, lineMatPartial = null, lineMatGhost = null, thinMat = null, thinMatGhost = null;
   function lineWidth() { return Math.max(0.2, (job && job.machine.nozzle) ? job.machine.nozzle * 1.05 : 0.42); }
@@ -593,11 +593,13 @@
   function resetShadow() {         // a new print: whatever was known about the old one's model goes
     disposeObj(R.shadow); if (R.shadowMat) R.shadowMat.dispose();
     R.shadow = null; R.shadowMat = null; R.shadowPlane = null; R.shadowShown = false; R.shadowTotal = 0; R.shadowClip = 0;
-    R.modelState = null; R.modelKey = ''; R.modelCorners = null; R.modelTool = 0; R.modelAlts = 0; modelIn = null;
+    R.modelState = null; R.modelKey = ''; R.modelCorners = null; R.modelTool = 0; R.modelAlts = 0; modelIn = null; R.modelWhy = '';
+    syncShadow();
   }
   function modelFailed(why) {
-    R.modelState = 'failed';
+    R.modelState = 'failed'; R.modelWhy = why;
     toast('Model shadow: ' + why, true);
+    syncShadow();                  // no model to show: the Ghost button greys out
   }
   function ensureShadow() {        // ask OrcaSlicer for the model, once per print (switching the option off and on tries again after a failure)
     if (away) return;              // not while the tab is out of view: it is asked for when the tab is back
@@ -1451,16 +1453,25 @@
   $('vMouse').onclick = () => { const m = C.dragMap(prefs.drag, prefs.swapMouse); setDrag('left', m.right); setDrag('right', m.left); };
   $('pastSel').onchange = () => { prefs.pastLook = $('pastSel').value; savePrefs(); R.pastDirty = true; if (job) updateScene(true); };
   /* The ghost of the model (the shadow): the option in Options and the Ghost button under L<->R turn it on and off, and always show the same */
+  /* The button is greyed out when there is no model to show: no print open, the page is not running in OrcaSlicer (the model comes from
+     the plugin), or the model was asked for and none was found. Until it is asked for (the ghost off), whether there is one is not known,
+     so the button stays usable. After a failure the option in Options, switched off and on, looks again. */
   function syncShadow() {
-    const on = !!prefs.shadow;
+    const on = !!prefs.shadow, g = $('vGhost');
+    const none = !host ? 'the model comes from the OrcaSlicer plugin, which this page is not running in'
+               : !job ? 'no print is open'
+               : R.modelState === 'failed' ? (R.modelWhy || 'OrcaSlicer has no model for this print').replace(/\.$/, '') : '';
     $('shadowChk').checked = on;
-    $('vGhost').classList.toggle('on', on); $('vGhost').setAttribute('aria-pressed', on ? 'true' : 'false');
-    $('vGhost').title = (on ? 'The ghost of the model is shown: click to hide it' : 'The ghost of the model is hidden: click to show it')
-      + ' (the same as \u201cShow a shadow of the whole model\u201d in Options)';
+    g.disabled = !!none;
+    g.classList.toggle('on', on && !none); g.setAttribute('aria-pressed', on && !none ? 'true' : 'false');
+    g.title = none ? 'No model to show: ' + none + (R.modelState === 'failed' ? '. To look again, switch \u201cShow a shadow of the whole model\u201d in Options off and on' : '')
+      : (on ? 'The ghost of the model is shown: click to hide it' : 'The ghost of the model is hidden: click to show it')
+        + ' (the same as \u201cShow a shadow of the whole model\u201d in Options)';
   }
   function setShadow(on) {
-    prefs.shadow = !!on; savePrefs(); syncShadow();
+    prefs.shadow = !!on; savePrefs();
     if (prefs.shadow && R.modelState === 'failed') R.modelState = null;      // asked for again: try to get the model once more
+    syncShadow();
     updateScene(true);
   }
   $('shadowChk').onchange = () => setShadow($('shadowChk').checked);
@@ -1903,8 +1914,20 @@
     setAspect(w, h);
     if (lineMat) { lineMat.resolution.set(w, h); lineMatPartial.resolution.set(w, h); lineMatGhost.resolution.set(w, h); }
     AA.step = AA_REFINE; dirty = true; drawTimeline();
+    fitLegend();
   }
   new ResizeObserver(resize).observe($('stage'));
+  /* The legend (bottom right) stops short of the boxes of buttons above it (top right) and scrolls instead of running into them in a
+     short window. Never more than 60% of the view, as before. When there is hardly any room under the boxes, it goes beside them
+     (to their left) instead. */
+  function fitLegend() {
+    const st = $('stage').getBoundingClientRect(), vb = $('viewbtns'), lg = $('legend'), cap = st.height * 0.6;
+    const b = vb.hidden ? null : vb.getBoundingClientRect(), room = b ? st.bottom - 10 - (b.bottom + 8) : cap;
+    const beside = !!b && room < 90;
+    lg.style.right = beside ? Math.ceil(st.right - b.left + 8) + 'px' : '';
+    lg.style.maxHeight = Math.floor(Math.max(40, beside ? cap : Math.min(cap, room))) + 'px';
+  }
+  new ResizeObserver(fitLegend).observe($('viewbtns'));
 
   function applyTheme() {
     const bg = cssVar('--bg', '#1e2023');
@@ -3054,7 +3077,7 @@
     buildBed(job.bed);
     buildPaths();
     $('empty').style.display = 'none';
-    $('hud').hidden = false; $('viewbtns').hidden = false; $('legend').hidden = false; $('expBtn').disabled = false;
+    $('hud').hidden = false; $('viewbtns').hidden = false; $('legend').hidden = false; $('expBtn').disabled = false; syncShadow();
     $('fileName').textContent = meta.name || 'G-code';
     const so = job.layers[0] && job.layers[0].start ? 1 : 0;
     $('fileInfo').textContent = (job.layers.length - so) + ' layers · ' + (job.moves / 1000).toFixed(job.moves > 1e5 ? 0 : 1) + 'k moves' +

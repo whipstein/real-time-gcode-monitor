@@ -514,9 +514,15 @@ label.inline { display: inline-flex; align-items: center; gap: 5px; color: var(-
 #legend .ends { display: flex; justify-content: space-between; font-family: var(--mono); font-size: 10.5px; color: var(--muted); margin-top: 3px; }
 #legend .row.off { opacity: .35; }
 #legend .row.click { cursor: pointer; }
-#viewbtns { right: 10px; top: 10px; display: flex; flex-direction: column; gap: 4px; pointer-events: auto; }
-#viewbtns button { background: var(--glass); border: 1px solid var(--border); backdrop-filter: blur(8px); justify-content: center; min-width: 34px; font-size: 11px; }
+/* the buttons at the right of the view, in three small boxes: the camera's angle, the mouse, and what is shown of the model */
+#viewbtns { right: 10px; top: 10px; display: flex; flex-direction: column; gap: 6px; width: 92px; pointer-events: auto; }
+#viewbtns .vgrp { display: flex; flex-direction: column; gap: 3px; padding: 4px; border: 1px solid var(--border); border-radius: 9px;
+                  background: var(--glass); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); }
+#viewbtns .vh { font-size: 9.5px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; padding: 0 2px; line-height: 1.2; }
+#viewbtns .vcols { display: grid; grid-template-columns: 1fr 1fr; gap: 3px; }
+#viewbtns button { background: transparent; border: 1px solid transparent; justify-content: center; min-width: 0; padding: 3px 4px; font-size: 11px; }
 #viewbtns button.on { border-color: var(--accent); }
+#viewbtns select { width: 100%; min-width: 0; padding: 2px 3px; font-size: 11px; }
 /* the outline of the camera's picture in the Cam view, and the rest of the window a little darker */
 
 #unknown { inset: 0; display: grid; place-items: center; background: var(--bg); }
@@ -743,23 +749,7 @@ html.dragging, html.dragging * { user-select: none !important; -webkit-user-sele
     <div id="topR">
     <button id="topMore" class="icon idle" title="Show all of what this bar says" aria-label="Show all of what this bar says" aria-expanded="false">
       <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9.5"/><path d="M12 11v6"/><path d="M12 7.2v.1"/></svg></button>
-    <label class="inline">Color
-      <select id="colorSel">
-        <option value="feature">Line type</option>
-        <option value="speed">Actual speed</option>
-        <option value="fcmd">Set speed</option>
-        <option value="flow">Volumetric flow</option>
-        <option value="beadh">Line height</option>
-        <option value="beadw">Line width</option>
-        <option value="layertime">Layer time</option>
-        <option value="filament">Filament</option>
-      </select></label>
-    <div class="sep"></div>
     <div class="group">
-      <button id="tTravel" title="Show travel moves of the current layer (T)">Travel</button>
-      <button id="tLayer" title="Show only the layer being printed (L)">Layer only</button>
-      <button id="tFollow" title="Keep the camera on the nozzle (F)">Follow</button>
-      <button id="tFixed" title="Keep the camera, the bed and the print still; only the nozzle moves, even on a bed-slinger (X)">Fixed</button>
       <button id="expBtn" title="Export a video or an image (E)" disabled>
         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M5 21h14"/></svg>
         Export</button>
@@ -835,14 +825,36 @@ html.dragging, html.dragging * { user-select: none !important; -webkit-user-sele
       <button id="learnSkip" type="button" disabled aria-pressed="false">Don&rsquo;t learn from this print</button>
     </div>
     <div id="viewbtns" class="overlay" hidden>
-      <button id="vIso" title="Isometric view">Iso</button>
-      <button id="vTop" title="Top view">Top</button>
-      <button id="vFront" title="Front view">Front</button>
-      <button id="vCam" title="The view from your printer's camera, where it is mounted (C). Its position and field of view are in Options">Cam</button>
-      <button id="vMine" title="Your own view">Mine</button>
-      <button id="vFit" title="Frame the print">Fit</button>
-      <button id="vMouse" title="Swap the left and right mouse buttons">L&harr;R</button>
-      <button id="vGhost" title="Show or hide the ghost of the model" aria-pressed="false">Ghost</button>
+      <div class="vgrp" id="gCamera" role="group" aria-labelledby="gCameraH"><div class="vh" id="gCameraH">Camera</div>
+        <div class="vcols">
+          <button id="vIso" title="Isometric view">Iso</button>
+          <button id="vTop" title="Top view">Top</button>
+          <button id="vFront" title="Front view">Front</button>
+          <button id="vCam" title="The view from your printer's camera, where it is mounted (C). Its position and field of view are in Options">Cam</button>
+          <button id="vMine" title="Your own view">Mine</button>
+          <button id="vFit" title="Frame the print">Fit</button>
+        </div>
+      </div>
+      <div class="vgrp" id="gMouse" role="group" aria-labelledby="gMouseH"><div class="vh" id="gMouseH">Mouse</div>
+        <button id="vMouse" title="Swap the left and right mouse buttons">L&harr;R</button>
+      </div>
+      <div class="vgrp" id="gModel" role="group" aria-labelledby="gModelH"><div class="vh" id="gModelH">Model</div>
+        <select id="colorSel" title="What the colours of the lines show" aria-label="Color">
+          <option value="feature">Line type</option>
+          <option value="speed">Actual speed</option>
+          <option value="fcmd">Set speed</option>
+          <option value="flow">Volumetric flow</option>
+          <option value="beadh">Line height</option>
+          <option value="beadw">Line width</option>
+          <option value="layertime">Layer time</option>
+          <option value="filament">Filament</option>
+        </select>
+        <button id="tTravel" title="Show travel moves of the current layer (T)">Travel</button>
+        <button id="tLayer" title="Show only the layer being printed (L)">Layer only</button>
+        <button id="tFollow" title="Keep the camera on the nozzle (F)">Follow</button>
+        <button id="tFixed" title="Keep the camera, the bed and the print still; only the nozzle moves, even on a bed-slinger (X)">Fixed</button>
+        <button id="vGhost" title="Show or hide the ghost of the model" aria-pressed="false">Ghost</button>
+      </div>
     </div>
     <div id="legend" class="overlay" hidden></div>
     <div id="chg" class="overlay" hidden>
@@ -3576,7 +3588,7 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
     shadow: null,               // faint ghost of the model itself (its real mesh): only what is above the nozzle is drawn
     shadowMat: null, shadowPlane: null, shadowTotal: 0, shadowClip: 0, shadowShown: false,
     modelState: null,           // the model for the shadow: null (not asked), 'asking', 'ok' or 'failed'
-    modelKey: '', modelCorners: null, modelTool: 0,
+    modelKey: '', modelCorners: null, modelTool: 0, modelWhy: '',     // modelWhy: why there is none, when it failed
   };
   let lineMat = null, lineMatPartial = null, lineMatGhost = null, thinMat = null, thinMatGhost = null;
   function lineWidth() { return Math.max(0.2, (job && job.machine.nozzle) ? job.machine.nozzle * 1.05 : 0.42); }
@@ -3813,11 +3825,13 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
   function resetShadow() {         // a new print: whatever was known about the old one's model goes
     disposeObj(R.shadow); if (R.shadowMat) R.shadowMat.dispose();
     R.shadow = null; R.shadowMat = null; R.shadowPlane = null; R.shadowShown = false; R.shadowTotal = 0; R.shadowClip = 0;
-    R.modelState = null; R.modelKey = ''; R.modelCorners = null; R.modelTool = 0; R.modelAlts = 0; modelIn = null;
+    R.modelState = null; R.modelKey = ''; R.modelCorners = null; R.modelTool = 0; R.modelAlts = 0; modelIn = null; R.modelWhy = '';
+    syncShadow();
   }
   function modelFailed(why) {
-    R.modelState = 'failed';
+    R.modelState = 'failed'; R.modelWhy = why;
     toast('Model shadow: ' + why, true);
+    syncShadow();                  // no model to show: the Ghost button greys out
   }
   function ensureShadow() {        // ask OrcaSlicer for the model, once per print (switching the option off and on tries again after a failure)
     if (away) return;              // not while the tab is out of view: it is asked for when the tab is back
@@ -4671,16 +4685,25 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
   $('vMouse').onclick = () => { const m = C.dragMap(prefs.drag, prefs.swapMouse); setDrag('left', m.right); setDrag('right', m.left); };
   $('pastSel').onchange = () => { prefs.pastLook = $('pastSel').value; savePrefs(); R.pastDirty = true; if (job) updateScene(true); };
   /* The ghost of the model (the shadow): the option in Options and the Ghost button under L<->R turn it on and off, and always show the same */
+  /* The button is greyed out when there is no model to show: no print open, the page is not running in OrcaSlicer (the model comes from
+     the plugin), or the model was asked for and none was found. Until it is asked for (the ghost off), whether there is one is not known,
+     so the button stays usable. After a failure the option in Options, switched off and on, looks again. */
   function syncShadow() {
-    const on = !!prefs.shadow;
+    const on = !!prefs.shadow, g = $('vGhost');
+    const none = !host ? 'the model comes from the OrcaSlicer plugin, which this page is not running in'
+               : !job ? 'no print is open'
+               : R.modelState === 'failed' ? (R.modelWhy || 'OrcaSlicer has no model for this print').replace(/\.$/, '') : '';
     $('shadowChk').checked = on;
-    $('vGhost').classList.toggle('on', on); $('vGhost').setAttribute('aria-pressed', on ? 'true' : 'false');
-    $('vGhost').title = (on ? 'The ghost of the model is shown: click to hide it' : 'The ghost of the model is hidden: click to show it')
-      + ' (the same as \u201cShow a shadow of the whole model\u201d in Options)';
+    g.disabled = !!none;
+    g.classList.toggle('on', on && !none); g.setAttribute('aria-pressed', on && !none ? 'true' : 'false');
+    g.title = none ? 'No model to show: ' + none + (R.modelState === 'failed' ? '. To look again, switch \u201cShow a shadow of the whole model\u201d in Options off and on' : '')
+      : (on ? 'The ghost of the model is shown: click to hide it' : 'The ghost of the model is hidden: click to show it')
+        + ' (the same as \u201cShow a shadow of the whole model\u201d in Options)';
   }
   function setShadow(on) {
-    prefs.shadow = !!on; savePrefs(); syncShadow();
+    prefs.shadow = !!on; savePrefs();
     if (prefs.shadow && R.modelState === 'failed') R.modelState = null;      // asked for again: try to get the model once more
+    syncShadow();
     updateScene(true);
   }
   $('shadowChk').onchange = () => setShadow($('shadowChk').checked);
@@ -5123,8 +5146,20 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
     setAspect(w, h);
     if (lineMat) { lineMat.resolution.set(w, h); lineMatPartial.resolution.set(w, h); lineMatGhost.resolution.set(w, h); }
     AA.step = AA_REFINE; dirty = true; drawTimeline();
+    fitLegend();
   }
   new ResizeObserver(resize).observe($('stage'));
+  /* The legend (bottom right) stops short of the boxes of buttons above it (top right) and scrolls instead of running into them in a
+     short window. Never more than 60% of the view, as before. When there is hardly any room under the boxes, it goes beside them
+     (to their left) instead. */
+  function fitLegend() {
+    const st = $('stage').getBoundingClientRect(), vb = $('viewbtns'), lg = $('legend'), cap = st.height * 0.6;
+    const b = vb.hidden ? null : vb.getBoundingClientRect(), room = b ? st.bottom - 10 - (b.bottom + 8) : cap;
+    const beside = !!b && room < 90;
+    lg.style.right = beside ? Math.ceil(st.right - b.left + 8) + 'px' : '';
+    lg.style.maxHeight = Math.floor(Math.max(40, beside ? cap : Math.min(cap, room))) + 'px';
+  }
+  new ResizeObserver(fitLegend).observe($('viewbtns'));
 
   function applyTheme() {
     const bg = cssVar('--bg', '#1e2023');
@@ -6274,7 +6309,7 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
     buildBed(job.bed);
     buildPaths();
     $('empty').style.display = 'none';
-    $('hud').hidden = false; $('viewbtns').hidden = false; $('legend').hidden = false; $('expBtn').disabled = false;
+    $('hud').hidden = false; $('viewbtns').hidden = false; $('legend').hidden = false; $('expBtn').disabled = false; syncShadow();
     $('fileName').textContent = meta.name || 'G-code';
     const so = job.layers[0] && job.layers[0].start ? 1 : 0;
     $('fileInfo').textContent = (job.layers.length - so) + ' layers · ' + (job.moves / 1000).toFixed(job.moves > 1e5 ? 0 : 1) + 'k moves' +

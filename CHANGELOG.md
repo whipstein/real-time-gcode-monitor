@@ -1,7 +1,9 @@
 # Changelog
 
 ## Unreleased
-- A **Ghost** button under L↔R at the top right of the view shows and hides the ghost of the model in one click (the same as the shadow option in Options; lit while it is on)
+- The buttons at the right of the view are grouped in three small boxes: Camera (Iso, Top, Front, Cam, Mine, Fit), Mouse (L↔R) and Model. Color, Travel, Layer only, Follow and Fixed moved from the top bar into the Model box, with Ghost; the top bar keeps Export and Options. The legend stays clear of the boxes in a short window
+- The Ghost button is greyed out when there is no model to show (no print open, the page not in OrcaSlicer, or none found for the print), and its tooltip says why
+- A **Ghost** button (in the Model box at the right of the view) shows and hides the ghost of the model in one click (the same as the shadow option in Options; lit while it is on)
 - A plate file (`.gcode.3mf`) sent to a printer as it is: Live no longer shows an older print sent to that printer with as many layers (and that print's model as the shadow) in its place
 - A1: the views frame the print itself, and the print is moved over for the camera picture only as far as the print needs: the purge line the A1 draws along the front edge of the bed before every print was taken for part of the print, so the A1's views were centred in front of it and the print was pushed far over for the picture
 - The G-code the tab shows is read from the plugin's local server instead of being sent through OrcaSlicer's page messages, so a large print no longer stays in the web view's memory each time it is loaded (if the tab cannot read the local server, it is sent the old way, and the problem report says why)

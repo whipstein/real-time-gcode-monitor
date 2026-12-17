@@ -13,7 +13,7 @@ window.orca = { postMessage: (m) => { window.__got.push(m); }, onMessage: (cb) =
 LONG_NAME = '/var/folders/mz/6cwxk97148s9x022y33sp09r0000gn/T/orcaslicer_501/orcaslicer_model/Sun_Nov_15/00_35_52#83961#3488/Metadata/.83961.7.gcode'
 TIMING = 'Learned from your printer · 3h 45m 6s'
 LIVE = 'Live · layer 35 / 207 · 43% · Standard ×1.00'
-BUTTONS = ['tTravel', 'tLayer', 'tFollow', 'tFixed', 'expBtn', 'optBtn']
+BUTTONS = ['expBtn', 'optBtn']      # (Color, Travel, Layer only, Follow and Fixed are in the Model box at the right of the view)
 
 with sync_playwright() as p:
     b = p.chromium.launch(args=["--use-gl=swiftshader", "--enable-webgl", "--ignore-gpu-blocklist"]); errs = []
@@ -39,9 +39,9 @@ with sync_playwright() as p:
         heights.add(round(top[3] - top[1]))
         assert abs(topR[2] - (w - 10)) <= 1, (w, 'the buttons end at the right edge', topR)
         assert topL[2] <= topR[0] + 1, (w, 'the left side does not run under the buttons', topL, topR)
-        rows = {round((rect(i)[1] + rect(i)[3]) / 2) for i in BUTTONS + ['colorSel']}
-        assert len(rows) == 1, (w, 'the buttons and the colour are in one row', rows)
-        assert all(rect(i)[2] <= w and rect(i)[0] >= topR[0] - 1 for i in BUTTONS + ['colorSel']), (w, 'all in view, inside the right side')
+        rows = {round((rect(i)[1] + rect(i)[3]) / 2) for i in BUTTONS}
+        assert len(rows) == 1, (w, 'the buttons are in one row', rows)
+        assert all(rect(i)[2] <= w and rect(i)[0] >= topR[0] - 1 for i in BUTTONS), (w, 'all in view, inside the right side')
         assert ev("()=>document.documentElement.scrollWidth <= window.innerWidth") and ev("()=>document.getElementById('app').scrollWidth <= window.innerWidth"), (w, 'no sideways scrolling')
         clipped = ev("""()=>{ const L=document.getElementById('topL'), out=[];
             for (const e of L.children) { if (e.hidden || getComputedStyle(e).display==='none') continue;
@@ -59,7 +59,8 @@ with sync_playwright() as p:
         assert rect('topR') == before and round(rect('top')[3] - rect('top')[1]) in heights, (name[:10], 'nothing on the right moved', rect('topR'), before)
     print('what is said on the left changes nothing on the right: ok')
 
-    # ---- cut off, and shown in full
+    # ---- cut off, and shown in full (at 900 px: the bar's right side has only Export and Options, so it takes a narrower window to cut all three)
+    pg.set_viewport_size({'width': 900, 'height': 800}); settle()
     ev("n=>{document.getElementById('fileName').textContent=n}", LONG_NAME); say(TIMING, LIVE, 'Printing at the printer\'s Standard speed'); settle()
     assert cutting('fileName') and cutting('timingBadge') and cutting('liveBadge'), 'all three are cut off at this width'
     assert not more_idle(), 'the (i) button is there while anything is cut off'

@@ -1,0 +1,155 @@
+"""The buttons at the right of the view, in three small boxes: Camera (Iso, Top, Front, Cam, Mine, Fit), Mouse (L<->R) and Model (Color,
+Travel, Layer only, Follow, Fixed, Ghost); the top bar keeps only Export and Options. The Ghost button shows and hides the ghost of the
+model (the shadow), the same as the option in Options, and the two always agree; it is lit while the ghost is on and greyed out when
+there is no model to show. Browser test; run after `python3 build.py`."""
+import base64, struct
+from playwright.sync_api import sync_playwright
+
+html = open('../dist/playback.html').read()
+A1 = open('bambu.gcode').read().replace('0x0,180x0,180x180,0x180', '0x0,256x0,256x256,0x256')
+
+# a box for the fake OrcaSlicer to send back when the tab asks for the model (or, with window.__noModel, a "none found")
+V = [(x, y, z) for z in (0.0, 10.0) for y in (80.0, 120.0) for x in (80.0, 120.0)]
+T = [(0, 2, 1), (1, 2, 3), (4, 5, 6), (5, 7, 6), (0, 1, 4), (1, 5, 4), (2, 6, 3), (3, 6, 7), (0, 4, 2), (2, 4, 6), (1, 3, 5), (3, 7, 5)]
+BOX = base64.b64encode(b''.join(struct.pack('<3f', *v) for v in V) + b''.join(struct.pack('<3I', *t) for t in T)).decode()
+HOST = """
+delete window.showSaveFilePicker;
+window.__got = []; window.__handlers = []; window.__noModel = false;
+const say = (m) => setTimeout(() => window.__handlers.forEach(h => h(m)), 5);
+window.orca = { postMessage: (m) => { window.__got.push(m);
+  if (m.cmd !== 'get_model') return;
+  if (window.__noModel) { say({ cmd: 'model_result', key: m.key, ok: false, reason: 'No model in this plate file.' }); return; }
+  say({ cmd: 'model_begin', key: m.key, chunks: 1, vertices: 8, triangles: 12, name: 'part' });
+  say({ cmd: 'model_chunk', key: m.key, i: 0, data: '%s' }); say({ cmd: 'model_end', key: m.key }); },
+  onMessage: (cb) => window.__handlers.push(cb) };
+""" % BOX
+GROUPS = {'gCamera': ['vIso', 'vTop', 'vFront', 'vCam', 'vMine', 'vFit'], 'gMouse': ['vMouse'],
+          'gModel': ['colorSel', 'tTravel', 'tLayer', 'tFollow', 'tFixed', 'vGhost']}
+
+
+def open_page(b, init):
+    pg = b.new_page(viewport={'width': 1300, 'height': 800}); errs = []; pg.on('pageerror', lambda e: errs.append(str(e)))
+    pg.add_init_script(init)
+    pg.route('http://x.local/', lambda r: r.fulfill(body=html, content_type='text/html')); pg.goto('http://x.local/'); pg.wait_for_timeout(300)
+    return pg, errs
+
+
+with sync_playwright() as p:
+    b = p.chromium.launch(args=["--use-gl=swiftshader", "--enable-webgl", "--ignore-gpu-blocklist"])
+    pg, errs = open_page(b, HOST)
+    ev = lambda js, arg=None: pg.evaluate(js, arg) if arg is not None else pg.evaluate(js)
+    settle = lambda: pg.wait_for_timeout(450)       # (past the 300 ms wait before the settings are saved)
+    ev("()=>PlaybackApp.setPrefs({shadow: false})")
+    ev("t=>PlaybackApp.loadText(t,{name:'A1 print.gcode'})", A1); pg.wait_for_timeout(800)
+
+    # ---- the three boxes
+    got = ev("()=>Object.fromEntries([...document.getElementById('viewbtns').children].map(g => [g.id, [...g.querySelectorAll('button, select')].map(e => e.id)]))")
+    assert got == GROUPS, ('the buttons are in their three boxes, in order', got)
+    heads = ev("()=>[...document.querySelectorAll('#viewbtns .vgrp > .vh')].map(e => e.textContent)")
+    assert heads == ['Camera', 'Mouse', 'Model'], heads
+    in_top = ev("ids=>ids.filter(id => document.getElementById('top').contains(document.getElementById(id)))", sum(GROUPS.values(), []))
+    assert in_top == [], ('none of them is left in the top bar', in_top)
+    assert ev("()=>['expBtn','optBtn'].every(id => document.getElementById('top').contains(document.getElementById(id)))"), 'Export and Options stay in the top bar'
+    rects = ev("""()=>{ const R = (e) => { const r = e.getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom]; };
+        const st = R(document.getElementById('stage'));
+        return { stage: st, groups: [...document.querySelectorAll('#viewbtns .vgrp')].map(g => ({ box: R(g), border: getComputedStyle(g).borderTopWidth,
+                 kids: [...g.querySelectorAll('button, select')].map(R) })) }; }""")
+    st, gs = rects['stage'], rects['groups']
+    for g in gs:
+        x0, y0, x1, y1 = g['box']
+        assert g['border'] != '0px', ('each box has a border', g)
+        assert st[0] <= x0 and x1 <= st[2] and st[1] <= y0 and y1 <= st[3], ('inside the view', g['box'], st)
+        for k in g['kids']:
+            assert x0 <= k[0] + 0.5 and k[2] <= x1 + 0.5 and y0 <= k[1] + 0.5 and k[3] <= y1 + 0.5 and k[2] - k[0] > 20, ('each button inside its box', k, g['box'])
+    for a, c in zip(gs, gs[1:]):
+        assert c['box'][1] >= a['box'][3] + 2, ('the boxes are stacked with a gap, top to bottom', a['box'], c['box'])
+    assert abs(gs[0]['box'][2] - gs[1]['box'][2]) < 1 and abs(gs[1]['box'][2] - gs[2]['box'][2]) < 1, 'lined up at the right'
+    cam = gs[0]['kids']
+    assert abs(cam[0][1] - cam[1][1]) < 1 and cam[1][0] > cam[0][2], ('the camera buttons in two columns: Iso and Top side by side', cam[:2])
+    print('three boxes: Camera, Mouse and Model, with the top bar\'s buttons moved over: ok')
+
+    # ---- the moved buttons still work where they are now
+    lit = lambda id: ev("id=>document.getElementById(id).classList.contains('on')", id)
+    before = lit('tTravel'); pg.click('#tTravel'); settle(); assert lit('tTravel') != before, 'Travel'
+    pg.click('#tTravel'); settle(); assert lit('tTravel') == before
+    before = lit('tLayer'); pg.click('#tLayer'); settle(); assert lit('tLayer') != before, 'Layer only'
+    pg.click('#tLayer'); settle()
+    pg.click('#tFixed'); settle(); assert lit('tFixed') and not lit('tFollow'), 'Fixed'
+    pg.click('#tFollow'); settle(); assert lit('tFollow') and not lit('tFixed'), 'Follow'
+    pg.click('#tFollow'); settle()
+    pg.select_option('#colorSel', 'speed'); settle()
+    assert ev("()=>window.__got.filter(m => m.cmd === 'save_prefs').pop().prefs.color") == 'speed', 'Color'
+    pg.select_option('#colorSel', 'feature'); settle()
+    print('Color, Travel, Layer only, Follow and Fixed work from the box: ok')
+
+    # ---- Ghost
+    state = lambda: ev("""()=>{ const g = document.getElementById('vGhost'), s = PlaybackApp._shadow();
+        return { lit: g.classList.contains('on'), pressed: g.getAttribute('aria-pressed'), chk: document.getElementById('shadowChk').checked, dis: g.disabled,
+                 pref: !!((window.__got.filter(m => m.cmd === 'save_prefs').pop() || {prefs: {}}).prefs.shadow),
+                 built: s.built, shown: s.shown, title: g.title, asks: window.__got.filter(m => m.cmd === 'get_model').length }; }""")
+    assert ev("()=>document.getElementById('vGhost').textContent") == 'Ghost'
+    s = state()
+    assert not s['dis'] and not s['lit'] and s['pressed'] == 'false' and not s['chk'] and not s['shown'], ('off, and usable: not asked for yet', s)
+    assert 'hidden' in s['title'], s['title']
+    pg.click('#vGhost'); settle()
+    s = state()
+    assert s['lit'] and s['pressed'] == 'true' and s['chk'] and s['pref'], ('on: lit, the option in Options ticked, and kept', s)
+    assert s['asks'] >= 1 and s['built'] and s['shown'], ('turning it on asks for the model and draws the ghost', s)
+    assert 'shown' in s['title'], s['title']
+    pg.click('#vGhost'); settle()
+    s = state()
+    assert not s['lit'] and s['pressed'] == 'false' and not s['chk'] and not s['pref'] and not s['shown'], ('off again: hidden and unticked', s)
+    ev("()=>{ const c = document.getElementById('shadowChk'); c.checked = true; c.onchange(); }"); settle()
+    s = state(); assert s['lit'] and s['shown'], ('ticked in Options: the button lights and the ghost is back', s)
+    ev("()=>{ const c = document.getElementById('shadowChk'); c.checked = false; c.onchange(); }"); settle()
+    s = state(); assert not s['lit'] and not s['shown'], ('unticked in Options: the button goes out', s)
+    ev("()=>PlaybackApp.setPrefs({shadow: true})"); settle()
+    s = state(); assert s['lit'] and s['chk'], ('settings put back (a printer switch, an import): the button follows', s)
+    pg.click('#vTop'); settle(); assert ev("()=>PlaybackApp._viewLit()") == ['vTop']
+    pg.click('#vGhost'); settle(); assert ev("()=>PlaybackApp._viewLit()") == ['vTop'], 'it is not a view: the view is untouched'
+    print('the Ghost button shows and hides the ghost, and agrees with Options: ok')
+
+    # ---- no model for the print: greyed out, says why, and Options looks again
+    ev("()=>{ window.__noModel = true; }")
+    ev("t=>PlaybackApp.loadText(t,{name:'Plate file.gcode'})", A1.replace('G90', 'G90 ', 1).replace('0x0,256x0', '0x0,255x0')); pg.wait_for_timeout(800)
+    s = state(); assert not s['dis'], ('a new print, the ghost off: not known yet, so usable', s)
+    pg.click('#vGhost'); settle()
+    s = state()
+    assert s['dis'] and not s['lit'] and s['pressed'] == 'false' and not s['shown'], ('no model found: greyed out, not lit', s)
+    assert 'No model to show' in s['title'] and 'No model in this plate file' in s['title'] and 'Options' in s['title'], s['title']
+    assert s['chk'], ('the option stays as it was set', s)
+    pg.click('#vGhost', force=True); settle(); assert state()['asks'] == s['asks'], 'a greyed-out button does nothing'
+    ev("()=>{ window.__noModel = false; const c = document.getElementById('shadowChk'); c.checked = false; c.onchange(); c.checked = true; c.onchange(); }"); settle()
+    s = state(); assert not s['dis'] and s['lit'] and s['shown'], ('off and on in Options looks again; found: usable and lit', s)
+    ev("()=>{ window.__noModel = true; }")
+    ev("t=>PlaybackApp.loadText(t,{name:'Another.gcode'})", A1.replace('G90', 'G90  ', 1).replace('0x0,256x0', '0x0,254x0')); pg.wait_for_timeout(900)
+    s = state(); assert s['dis'] and not s['lit'], ('the ghost on, a print with no model: greyed out at once', s)
+    ev("()=>{ window.__noModel = false; }")
+    ev("t=>PlaybackApp.loadText(t,{name:'A1 print.gcode'})", A1); pg.wait_for_timeout(900)
+    s = state(); assert not s['dis'] and s['lit'] and s['shown'], ('the next print with a model: usable again', s)
+    print('no model: the Ghost button is greyed out and says why: ok')
+    assert errs == [], errs
+    pg.close()
+
+    # ---- the page outside OrcaSlicer (no plugin, so no model ever)
+    pg, errs = open_page(b, "delete window.showSaveFilePicker;")
+    ev = lambda js, arg=None: pg.evaluate(js, arg) if arg is not None else pg.evaluate(js)
+    ev("t=>PlaybackApp.loadText(t,{name:'A1 print.gcode'})", A1); pg.wait_for_timeout(800)
+    g = ev("()=>({ dis: document.getElementById('vGhost').disabled, title: document.getElementById('vGhost').title })")
+    assert g['dis'] and 'plugin' in g['title'], ('not in OrcaSlicer: greyed out, and says why', g)
+    print('outside OrcaSlicer: greyed out: ok')
+
+    # ---- a short window: the legend (bottom right) stops under the boxes and scrolls, it does not run into them
+    ev("()=>PlaybackApp.setPrefs({color: 'feature'})"); pg.wait_for_timeout(300)
+    for h in (800, 520, 460):
+        pg.set_viewport_size({'width': 1000, 'height': h}); pg.wait_for_timeout(400)
+        r = ev("""()=>{ const a = document.getElementById('viewbtns').getBoundingClientRect(), l = document.getElementById('legend'), lr = l.getBoundingClientRect();
+                       return { boxes: a.bottom, left: a.left, legend: lr.top, lright: lr.right, rows: l.querySelectorAll('.row').length, scrolls: l.scrollHeight > l.clientHeight + 1 }; }""")
+        # under the boxes, or beside them (to their left) when there is no room under them
+        assert r['rows'] >= 3 and (r['legend'] >= r['boxes'] + 4 or r['lright'] <= r['left'] - 4), ('the legend clear of the boxes', h, r)
+        if h == 460: assert r['lright'] <= r['left'] - 4, ('no room under the boxes: beside them', r)
+        if h == 800: assert not r['scrolls'], ('tall enough: the whole legend shows', r)
+    print('a short window: the legend stays clear of the boxes: ok')
+    assert errs == [], errs
+    b.close()
+print('side buttons page: all ok')
