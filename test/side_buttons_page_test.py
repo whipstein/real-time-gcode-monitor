@@ -1,7 +1,7 @@
 """The buttons at the right of the view, in three small boxes that fold away from their headings: Camera (Iso, Top, Front, Cam, Mine, Fit), Mouse (L<->R) and Model (Color,
 Travel, Layer only, Follow, Fixed, Ghost); the top bar keeps only Export and Options. The Ghost button shows and hides the ghost of the
 model (the shadow), the same as the option in Options, and the two always agree; it is lit while the ghost is on and greyed out when
-there is no model to show; the See-through slider under it sets how see-through the ghost is. The printer card sits to the left of
+there is no model to show; the Transparency slider under it sets the ghost's opacity (1 solid, 0 not there). The printer card sits to the left of
 the boxes. Browser test; run after `python3 build.py`."""
 import base64, struct
 from playwright.sync_api import sync_playwright
@@ -47,7 +47,7 @@ with sync_playwright() as p:
     got = ev("()=>Object.fromEntries([...document.getElementById('viewbtns').children].map(g => [g.id, [...g.querySelectorAll('.vbody button, .vbody select')].map(e => e.id)]))")
     assert got == GROUPS, ('the buttons are in their three boxes, in order', got)
     heads = ev("()=>[...document.querySelectorAll('#viewbtns .vgrp > .vh')].map(e => e.textContent)")
-    assert ev("()=>document.querySelector('#gModelB #ghostFade').type") == 'range', 'the See-through slider is in the Model box'
+    assert ev("()=>document.querySelector('#gModelB #ghostFade').type") == 'range', 'the Transparency slider is in the Model box'
     assert heads == ['Camera', 'Mouse', 'Model'], heads
     in_top = ev("ids=>ids.filter(id => document.getElementById('top').contains(document.getElementById(id)))", sum(GROUPS.values(), []))
     assert in_top == [], ('none of them is left in the top bar', in_top)
@@ -127,18 +127,21 @@ with sync_playwright() as p:
     s = state()
     assert s['lit'] and s['pressed'] == 'true' and s['chk'] and s['pref'], ('on: lit, the option in Options ticked, and kept', s)
     assert s['asks'] >= 1 and s['built'] and s['shown'], ('turning it on asks for the model and draws the ghost', s)
-    # the See-through slider: usable while the ghost is shown; 78 % (an opacity of 0.22, as it always was) to begin with
-    fade = lambda: ev("()=>({ dis: document.getElementById('ghostFade').disabled, v: +document.getElementById('ghostFade').value, label: document.getElementById('ghostFadeV').textContent, alpha: PlaybackApp._shadow().alpha })")
-    f = fade(); assert not f['dis'] and f['v'] == 78 and f['label'] == '78%' and abs(f['alpha'] - 0.22) < 1e-6, ('the slider at its default', f)
-    ev("()=>{ const s = document.getElementById('ghostFade'); s.value = 40; s.dispatchEvent(new Event('input')); }"); settle()
-    f = fade(); assert f['label'] == '40%' and abs(f['alpha'] - 0.60) < 1e-6, ('40 % see-through: the ghost at 0.6', f)
-    assert ev("()=>window.__got.filter(m => m.cmd === 'save_prefs').pop().prefs.ghostFade") == 40, 'kept'
-    ev("()=>{ const s = document.getElementById('ghostFade'); s.value = 95; s.dispatchEvent(new Event('input')); }"); settle()
-    f = fade(); assert f['label'] == '95%' and abs(f['alpha'] - 0.05) < 1e-6, ('95 %: barely there', f)
-    ev("()=>PlaybackApp.setPrefs({ghostFade: 300})"); settle()
-    assert fade()['label'] == '95%', 'a stored value out of range is kept inside it'
-    ev("()=>{ const s = document.getElementById('ghostFade'); s.value = 55; s.dispatchEvent(new Event('input')); }"); settle()
-    print('the See-through slider sets how see-through the ghost is: ok')
+    # the Transparency slider: usable while the ghost is shown; 0.22 (the opacity the ghost always had) to begin with; 1 solid, 0 not there
+    fade = lambda: ev("()=>({ dis: document.getElementById('ghostFade').disabled, v: +document.getElementById('ghostFade').value, min: +document.getElementById('ghostFade').min, max: +document.getElementById('ghostFade').max, label: document.getElementById('ghostFadeV').textContent, name: document.getElementById('ghostFadeL').firstChild.textContent.trim(), alpha: PlaybackApp._shadow().alpha })")
+    f = fade(); assert not f['dis'] and f['v'] == 0.22 and f['label'] == '0.22' and abs(f['alpha'] - 0.22) < 1e-6, ('the slider at its default', f)
+    assert f['name'] == 'Transparency' and f['min'] == 0 and f['max'] == 1, ('named Transparency, from 0 to 1', f)
+    setv = lambda v: (ev("v=>{ const s = document.getElementById('ghostFade'); s.value = v; s.dispatchEvent(new Event('input')); }", v), settle())
+    setv(0.6); f = fade(); assert f['label'] == '0.60' and abs(f['alpha'] - 0.60) < 1e-6, ('0.6: the ghost at an opacity of 0.6, more solid', f)
+    assert ev("()=>window.__got.filter(m => m.cmd === 'save_prefs').pop().prefs.ghostOpacity") == 0.6, 'kept'
+    setv(1); f = fade(); assert f['label'] == '1.00' and abs(f['alpha'] - 1) < 1e-6, ('1: solid', f)
+    setv(0); f = fade(); assert f['label'] == '0.00' and abs(f['alpha']) < 1e-6, ('0: not there at all', f)
+    ev("()=>PlaybackApp.setPrefs({ghostOpacity: 3})"); settle()
+    assert fade()['label'] == '1.00', 'a stored value out of range is kept inside it'
+    ev("()=>PlaybackApp.setPrefs({ghostOpacity: undefined, ghostFade: 40})"); settle()
+    f = fade(); assert f['label'] == '0.60' and abs(f['alpha'] - 0.6) < 1e-6, ('a setting from build 101 (40 % see-through) is read as an opacity of 0.6', f)
+    setv(0.45)
+    print('the Transparency slider sets the opacity of the ghost: ok')
     assert 'shown' in s['title'], s['title']
     pg.click('#vGhost'); settle()
     s = state()
@@ -173,7 +176,7 @@ with sync_playwright() as p:
     ev("()=>{ window.__noModel = false; }")
     ev("t=>PlaybackApp.loadText(t,{name:'A1 print.gcode'})", A1); pg.wait_for_timeout(900)
     s = state(); assert not s['dis'] and s['lit'] and s['shown'], ('the next print with a model: usable again', s)
-    f = fade(); assert not f['dis'] and f['v'] == 55 and abs(f['alpha'] - 0.45) < 1e-6, ('a new print\'s ghost is drawn as see-through as it was set', f)
+    f = fade(); assert not f['dis'] and f['v'] == 0.45 and abs(f['alpha'] - 0.45) < 1e-6, ('a new print\'s ghost is drawn as it was set', f)
     print('no model: the Ghost button is greyed out and says why: ok')
     assert errs == [], errs
     pg.close()

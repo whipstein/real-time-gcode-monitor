@@ -869,8 +869,8 @@ html.dragging, html.dragging * { user-select: none !important; -webkit-user-sele
         <button id="tFollow" title="Keep the camera on the nozzle (F)">Follow</button>
         <button id="tFixed" title="Keep the camera, the bed and the print still; only the nozzle moves, even on a bed-slinger (X)">Fixed</button>
         <button id="vGhost" title="Show or hide the ghost of the model" aria-pressed="false">Ghost</button>
-        <label class="vslide" id="ghostFadeL" title="How see-through the ghost of the model is, and the ghosted lines with it (the supports still to come, and the layers already printed under &ldquo;Layer only&rdquo;)">See-through <span id="ghostFadeV">78%</span>
-          <input type="range" id="ghostFade" min="20" max="95" step="1" value="78" aria-label="How see-through the ghost and the ghosted lines are, in percent"></label>
+        <label class="vslide" id="ghostFadeL" title="Transparency of the ghost of the model, and of the ghosted lines with it (the supports still to come, and the layers already printed under &ldquo;Layer only&rdquo;): 1.00 is solid, 0.00 is not there at all">Transparency <span id="ghostFadeV">0.22</span>
+          <input type="range" id="ghostFade" min="0" max="1" step="0.01" value="0.22" aria-label="Transparency of the ghost and the ghosted lines: 1 is solid, 0 is not there at all"></label>
         </div>
       </div>
     </div>
@@ -3261,7 +3261,7 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
 
   /* ------------------------------------------------------------------ preferences */
   const DEFAULT_PREFS = { speed: 10, color: 'feature', travel: false, layerOnly: false, follow: false,
-                          motion: 'auto', lines: 'fat', timing: 'aligned', head: true, gantry: true, shade: 'tube', flags: {}, pauseOnLeave: true, pip: {}, fixed: false, printerCard: true, shadow: false, ghostFade: 78, boxClosed: {}, swapMouse: false, drag: {}, reverseWheel: false, aa: 'browser', soften: false, softenMode: 'off', dbgDir: '', learn: true, learnBackground: true, learnSkip: {}, timeModel: {}, pastLook: 'ghost', timeShow: 'elapsed', view: {}, viewDefault: 'iso', camView: {}, viewBy: {} };
+                          motion: 'auto', lines: 'fat', timing: 'aligned', head: true, gantry: true, shade: 'tube', flags: {}, pauseOnLeave: true, pip: {}, fixed: false, printerCard: true, shadow: false, boxClosed: {}, swapMouse: false, drag: {}, reverseWheel: false, aa: 'browser', soften: false, softenMode: 'off', dbgDir: '', learn: true, learnBackground: true, learnSkip: {}, timeModel: {}, pastLook: 'ghost', timeShow: 'elapsed', view: {}, viewDefault: 'iso', camView: {}, viewBy: {} };
   let prefs = Object.assign({}, DEFAULT_PREFS);
   try { Object.assign(prefs, JSON.parse(localStorage.getItem(PREF_KEY) || '{}')); } catch (e) { /* storage may be off */ }
   let prefTimer = 0;
@@ -3832,14 +3832,23 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
      Only what is still to be printed is drawn: a clipping plane follows the nozzle up, and the printed part below it shows in
      colour; with "Layer only" all of it is drawn. */
   const GHOST_LINE_ALPHA = 0.16, SHADOW_CREASE = 40;       // creases sharper than this (degrees) stay sharp
-  // how solid the ghost of the model is: the See-through slider (20 to 95 %; 78 %, the default, is the 0.22 it always had)
-  const ghostFade = () => { const v = +prefs.ghostFade; return Math.round(Math.min(95, Math.max(20, isFinite(v) ? v : 78))); };
-  const shadowAlpha = () => 1 - ghostFade() / 100;
-  /* The See-through slider fades the ghosted lines as well, keeping their look at the slider's default (78 %): the see-through lines
-     (the supports) keep the same share of the model's opacity they always had (0.16 to its 0.22), and the faded lines of the layers already
-     printed lean towards the background as much more or less as the slider says (0.72 of the way at 78 %, never all the way). */
-  const ghostLineAlpha = () => GHOST_LINE_ALPHA * (100 - ghostFade()) / (100 - 78);
-  const ghostLineFade = () => Math.min(0.95, 0.72 * ghostFade() / 78);
+  /* The Transparency slider under the Ghost button: the opacity of the ghost, from 0 (not there at all) to 1 (solid); 0.22 to begin with,
+     how it always looked. (Build 101 kept it the other way round, as how see-through in percent: such a setting is read over.) */
+  const GHOST_OPACITY = 0.22;
+  const ghostOpacity = () => {
+    let v = prefs.ghostOpacity;
+    if (v === undefined && prefs.ghostFade !== undefined) v = (100 - +prefs.ghostFade) / 100;
+    v = +v; if (!isFinite(v)) v = GHOST_OPACITY;
+    return Math.round(Math.min(1, Math.max(0, v)) * 100) / 100;
+  };
+  const shadowAlpha = () => ghostOpacity();
+  /* It sets the ghosted lines as well, keeping their look at the default 0.22: between 0 and 0.22 and between 0.22 and 1 each goes
+     evenly from nothing, through how it always looked, to solid. The see-through lines (the supports): an opacity of 0 to 0.16 to 1.
+     The faded lines of the layers already printed: how far towards the background their colour leans, 1 (all the way: not shown) to
+     0.72 to 0 (the filament's own colour). */
+  const between = (a0, a1, b) => { const o = ghostOpacity(); return o <= GHOST_OPACITY ? a0 + (a1 - a0) * o / GHOST_OPACITY : a1 + (b - a1) * (o - GHOST_OPACITY) / (1 - GHOST_OPACITY); };
+  const ghostLineAlpha = () => between(0, GHOST_LINE_ALPHA, 1);
+  const ghostLineFade = () => between(1, 0.72, 0);
   let fadeTimer = 0;
   function applyGhostFade(wait) {
     if (R.shadowMat) R.shadowMat.opacity = shadowAlpha();
@@ -4102,7 +4111,7 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
     const bgc = hexRGB(cssVar('--bg', '#1e2023'));         // (in the space the line colours are in, which the scene's own colour is not)
     const cols = String(job.config.filament_colour || job.config.extruder_colour || '').split(/[;,]/).map((t) => t.trim()).filter(Boolean);
     const tint = cols.map((c) => shadowRGB(hexRGB(c))), neutral = shadowRGB(hexRGB('#9aa3ab'));
-    const FADE = ghostLineFade();                        // how much of the background a faded line takes (the See-through slider)
+    const FADE = ghostLineFade();                        // how much of the background a faded line takes (the Transparency slider)
     let o = reverse ? n - 1 : 0; const step = reverse ? -1 : 1;
     for (let i = 0; i < set.keep.length; i++) {
       if (!set.keep[i]) continue;
@@ -4158,7 +4167,7 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
     R.pastShown = 0;
     if (pastWanted() && R.layerObj) {
       ensurePast();
-      if (R.past) { R.pastShown = R.shell.before[R.layerObj.userData.base]; setCount(R.past, R.pastShown); R.past.visible = R.pastShown > 0; }
+      if (R.past) { R.pastShown = R.shell.before[R.layerObj.userData.base]; setCount(R.past, R.pastShown); R.past.visible = R.pastShown > 0 && !(R.past.userData.fade >= 1); }   // (faded all the way: not there)
     } else if (R.past) R.past.visible = false;
     // the supports already printed, under the layer shown
     R.pastSupShown = 0;
@@ -4720,7 +4729,7 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
   $('vMouse').onclick = () => { const m = C.dragMap(prefs.drag, prefs.swapMouse); setDrag('left', m.right); setDrag('right', m.left); };
   $('pastSel').onchange = () => { prefs.pastLook = $('pastSel').value; savePrefs(); R.pastDirty = true; if (job) updateScene(true); syncShadow(); };
   /* The ghost of the model (the shadow): the option in Options and the Ghost button in the Model box turn it on and off, and always show
-     the same. The See-through slider under the button sets how see-through it is; it is greyed out while there is no ghost to see. */
+     the same. The Transparency slider under the button sets its opacity (and the ghosted lines'); it is greyed out while there is no ghost to see. */
   /* The button is greyed out when there is no model to show: no print open, the page is not running in OrcaSlicer (the model comes from
      the plugin), or the model was asked for and none was found. Until it is asked for (the ghost off), whether there is one is not known,
      so the button stays usable. After a failure the option in Options, switched off and on, looks again. */
@@ -4738,8 +4747,8 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
     g.title = none ? 'No model to show: ' + none + (R.modelState === 'failed' ? '. To look again, switch \u201cShow a shadow of the whole model\u201d in Options off and on' : '')
       : (on ? 'The ghost of the model is shown: click to hide it' : 'The ghost of the model is hidden: click to show it')
         + ' (the same as \u201cShow a shadow of the whole model\u201d in Options)';
-    const f = ghostFade(), sl = $('ghostFade');
-    sl.value = f; $('ghostFadeV').textContent = f + '%';
+    const f = ghostOpacity(), sl = $('ghostFade');
+    sl.value = f; $('ghostFadeV').textContent = f.toFixed(2);
     sl.disabled = !on || (!!none && !linesGhosted()); $('ghostFadeL').classList.toggle('off', sl.disabled);   // it fades the ghosted lines too, model or not
     applyGhostFade();
   }
@@ -4752,7 +4761,7 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
   $('shadowChk').onchange = () => setShadow($('shadowChk').checked);
   $('vGhost').onclick = () => setShadow(!prefs.shadow);
   $('ghostFade').oninput = () => {
-    prefs.ghostFade = +$('ghostFade').value; $('ghostFadeV').textContent = ghostFade() + '%';
+    prefs.ghostOpacity = +$('ghostFade').value; delete prefs.ghostFade; $('ghostFadeV').textContent = ghostOpacity().toFixed(2);
     applyGhostFade(120);
     savePrefs();
   };
