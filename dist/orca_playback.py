@@ -869,8 +869,8 @@ html.dragging, html.dragging * { user-select: none !important; -webkit-user-sele
         <button id="tFollow" title="Keep the camera on the nozzle (F)">Follow</button>
         <button id="tFixed" title="Keep the camera, the bed and the print still; only the nozzle moves, even on a bed-slinger (X)">Fixed</button>
         <button id="vGhost" title="Show or hide the ghost of the model" aria-pressed="false">Ghost</button>
-        <label class="vslide" id="ghostFadeL" title="How see-through the ghost of the model is">See-through <span id="ghostFadeV">78%</span>
-          <input type="range" id="ghostFade" min="20" max="95" step="1" value="78" aria-label="How see-through the ghost is, in percent"></label>
+        <label class="vslide" id="ghostFadeL" title="How see-through the ghost of the model is, and the ghosted lines with it (the supports still to come, and the layers already printed under &ldquo;Layer only&rdquo;)">See-through <span id="ghostFadeV">78%</span>
+          <input type="range" id="ghostFade" min="20" max="95" step="1" value="78" aria-label="How see-through the ghost and the ghosted lines are, in percent"></label>
         </div>
       </div>
     </div>
@@ -3777,7 +3777,7 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
     if (!lineMat) {
       lineMat = shadedLineMaterial(); lineMatPartial = shadedLineMaterial(); lineMatGhost = shadedLineMaterial();
       thinMat = new THREE.LineBasicMaterial({ vertexColors: true });
-      for (const m of [lineMatGhost, thinMatGhost = new THREE.LineBasicMaterial({ vertexColors: true })]) { m.transparent = true; m.opacity = GHOST_LINE_ALPHA; m.depthWrite = false; }
+      for (const m of [lineMatGhost, thinMatGhost = new THREE.LineBasicMaterial({ vertexColors: true })]) { m.transparent = true; m.opacity = ghostLineAlpha(); m.depthWrite = false; }
     }
     lineMat.linewidth = lineWidth(); lineMatPartial.linewidth = lineWidth(); lineMatGhost.linewidth = lineWidth();
     resize();
@@ -3816,7 +3816,7 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
     R.shell = C.shellSegments(job, segMove);
     R.sup = C.featureSegments(job, segMove, C.SUPPORT_FEATURES);
     computeColors();
-    rebuildObjects();
+    rebuildObjects(); syncShadow();
     // travel lines
     if (R.travel) disposeObj(R.travel);
     const tg = new THREE.BufferGeometry(); tg.setAttribute('position', new THREE.BufferAttribute(tpos, 3)); tg.setDrawRange(0, 0);
@@ -3835,6 +3835,20 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
   // how solid the ghost of the model is: the See-through slider (20 to 95 %; 78 %, the default, is the 0.22 it always had)
   const ghostFade = () => { const v = +prefs.ghostFade; return Math.round(Math.min(95, Math.max(20, isFinite(v) ? v : 78))); };
   const shadowAlpha = () => 1 - ghostFade() / 100;
+  /* The See-through slider fades the ghosted lines as well, keeping their look at the slider's default (78 %): the see-through lines
+     (the supports) keep the same share of the model's opacity they always had (0.16 to its 0.22), and the faded lines of the layers already
+     printed lean towards the background as much more or less as the slider says (0.72 of the way at 78 %, never all the way). */
+  const ghostLineAlpha = () => GHOST_LINE_ALPHA * (100 - ghostFade()) / (100 - 78);
+  const ghostLineFade = () => Math.min(0.95, 0.72 * ghostFade() / 78);
+  let fadeTimer = 0;
+  function applyGhostFade(wait) {
+    if (R.shadowMat) R.shadowMat.opacity = shadowAlpha();
+    for (const m of [lineMatGhost, thinMatGhost]) if (m) m.opacity = ghostLineAlpha();
+    dirty = true;
+    clearTimeout(fadeTimer);                             // the faded lines have their colour mixed in: drawn again once the slider rests a moment
+    if (R.past && R.past.userData.fade !== undefined && R.past.userData.fade !== ghostLineFade())
+      fadeTimer = setTimeout(() => { fadeTimer = 0; if (!job || !R.past || R.past.userData.fade === ghostLineFade()) return; R.pastDirty = true; updateScene(true); }, wait || 0);
+  }
   let modelSeq = 0, modelIn = null;
   function shadowRGB(rgb) {        // the filament's colour, nudged away from the background when it would vanish into it (black on dark, white on light)
     const bg = scene.background, bgl = bg && typeof bg.r === 'number' ? bg.r * 0.299 + bg.g * 0.587 + bg.b * 0.114 : 0;
@@ -4088,7 +4102,7 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
     const bgc = hexRGB(cssVar('--bg', '#1e2023'));         // (in the space the line colours are in, which the scene's own colour is not)
     const cols = String(job.config.filament_colour || job.config.extruder_colour || '').split(/[;,]/).map((t) => t.trim()).filter(Boolean);
     const tint = cols.map((c) => shadowRGB(hexRGB(c))), neutral = shadowRGB(hexRGB('#9aa3ab'));
-    const FADE = 0.72;                                   // how much of the background a faded line takes
+    const FADE = ghostLineFade();                        // how much of the background a faded line takes (the See-through slider)
     let o = reverse ? n - 1 : 0; const step = reverse ? -1 : 1;
     for (let i = 0; i < set.keep.length; i++) {
       if (!set.keep[i]) continue;
@@ -4101,7 +4115,7 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
       o += step;
     }
     const obj = makeLines(pos, col, 0, bead, look === 'glass'); obj.visible = false; bedGroup.add(obj);
-    obj.userData.c0 = Array.from(col.subarray(0, 3));
+    obj.userData.c0 = Array.from(col.subarray(0, 3)); if (look === 'fade') obj.userData.fade = FADE;
     return obj;
   }
   function ensurePast() {
@@ -4613,7 +4627,7 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
   });
 
   /* ------------------------------------------------------------------ options */
-  function toggle(key, btn) { prefs[key] = !prefs[key]; btn.classList.toggle('on', prefs[key]); savePrefs(); updateScene(true); }
+  function toggle(key, btn) { prefs[key] = !prefs[key]; btn.classList.toggle('on', prefs[key]); savePrefs(); updateScene(true); if (key === 'layerOnly') syncShadow(); }
   function syncOptionUI() {
     $('tTravel').classList.toggle('on', prefs.travel); $('tLayer').classList.toggle('on', prefs.layerOnly);
     $('tFollow').classList.toggle('on', !!prefs.follow && !prefs.fixed); $('tFixed').classList.toggle('on', !!prefs.fixed);
@@ -4704,12 +4718,15 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
   $('dragRight').onchange = () => setDrag('right', $('dragRight').value);
   $('wheelRevChk').onchange = () => { prefs.reverseWheel = $('wheelRevChk').checked; savePrefs(); syncMouse(); };
   $('vMouse').onclick = () => { const m = C.dragMap(prefs.drag, prefs.swapMouse); setDrag('left', m.right); setDrag('right', m.left); };
-  $('pastSel').onchange = () => { prefs.pastLook = $('pastSel').value; savePrefs(); R.pastDirty = true; if (job) updateScene(true); };
+  $('pastSel').onchange = () => { prefs.pastLook = $('pastSel').value; savePrefs(); R.pastDirty = true; if (job) updateScene(true); syncShadow(); };
   /* The ghost of the model (the shadow): the option in Options and the Ghost button in the Model box turn it on and off, and always show
      the same. The See-through slider under the button sets how see-through it is; it is greyed out while there is no ghost to see. */
   /* The button is greyed out when there is no model to show: no print open, the page is not running in OrcaSlicer (the model comes from
      the plugin), or the model was asked for and none was found. Until it is asked for (the ghost off), whether there is one is not known,
      so the button stays usable. After a failure the option in Options, switched off and on, looks again. */
+  function linesGhosted() {                             // with the shadow on: are some lines drawn as a ghost (supports, or the printed shell under "Layer only")?
+    return !!(prefs.shadow && job && R.built === job && ((R.sup && R.sup.count > 0) || (prefs.layerOnly && pastLook() === 'ghost' && R.shell && R.shell.count > 0)));
+  }
   function syncShadow() {
     const on = !!prefs.shadow, g = $('vGhost');
     const none = !host ? 'the model comes from the OrcaSlicer plugin, which this page is not running in'
@@ -4723,7 +4740,8 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
         + ' (the same as \u201cShow a shadow of the whole model\u201d in Options)';
     const f = ghostFade(), sl = $('ghostFade');
     sl.value = f; $('ghostFadeV').textContent = f + '%';
-    sl.disabled = !!none || !on; $('ghostFadeL').classList.toggle('off', sl.disabled);
+    sl.disabled = !on || (!!none && !linesGhosted()); $('ghostFadeL').classList.toggle('off', sl.disabled);   // it fades the ghosted lines too, model or not
+    applyGhostFade();
   }
   function setShadow(on) {
     prefs.shadow = !!on; savePrefs();
@@ -4735,7 +4753,7 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
   $('vGhost').onclick = () => setShadow(!prefs.shadow);
   $('ghostFade').oninput = () => {
     prefs.ghostFade = +$('ghostFade').value; $('ghostFadeV').textContent = ghostFade() + '%';
-    if (R.shadowMat) { R.shadowMat.opacity = shadowAlpha(); dirty = true; }
+    applyGhostFade(120);
     savePrefs();
   };
   /* The boxes of buttons at the right of the view fold away with a click on their heading, and open again the same way; remembered */

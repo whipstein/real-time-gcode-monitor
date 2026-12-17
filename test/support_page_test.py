@@ -117,6 +117,37 @@ with sync_playwright() as p:
     seek(0.95); g0 = past(); q0 = sup(); a0 = ahead()
     assert q0['shown'] == w0['sup'] and a0['c0'] == q0['c0'], ('the same ghost under the layer and to come', q0['c0'], a0['c0'])
 
+    # ---- the See-through slider (under Ghost) fades the ghosted lines too: the see-through supports keep their share of the model's opacity
+    # (0.16 to its 0.22 at the default 78 %), and the faded shell leans towards the background by 0.72 x slider / 78 (0.72 at the default)
+    slide = lambda v: (ev("v=>{ const s = document.getElementById('ghostFade'); s.value = v; s.dispatchEvent(new Event('input')); }", v), pg.wait_for_timeout(400))
+    mix = lambda v: min(0.95, 0.72 * v / 78)
+    assert not ev("()=>document.getElementById('ghostFade').disabled"), 'ghosted lines shown: the slider is usable'
+    looks = {}
+    for v in (40, 95, 20, 78):
+        slide(v); g, q, a = past(), sup(), ahead()
+        assert abs(q['alpha'] - ALPHA * (100 - v) / 22) < 1e-9 and abs(a['alpha'] - ALPHA * (100 - v) / 22) < 1e-9, ('the see-through supports follow the slider', v, q['alpha'], a['alpha'])
+        assert g['glass'] is False and g['shown'] == g0['shown'] and g['visible'], ('the faded shell is still drawn, as many lines', v, g)
+        assert q['c0'] == q0['c0'] and q['shown'] == q0['shown'], ('the see-through lines keep their colour: only how see-through they are changes', v)
+        looks[v] = g['c0']
+    assert all(abs(x - y) < 1e-6 for x, y in zip(looks[78], g0['c0'])), ('back at 78 %: the shell as it always was', looks[78], g0['c0'])
+    assert abs(ALPHA * (100 - 78) / 22 - ALPHA) < 1e-12
+    # each colour lies on the line from the filament to the background, as far along as the slider says
+    for v in (40, 95, 20):
+        for k in range(3):
+            d78, dv = looks[95][k] - looks[78][k], looks[v][k] - looks[78][k]
+            if abs(d78) > 1e-3: assert abs(dv / d78 - (mix(v) - mix(78)) / (mix(95) - mix(78))) < 1e-3, ('faded as far as the slider says', v, k, looks)
+    assert looks[95] != looks[78] != looks[40], ('the shell fades with the slider', looks)
+    # the model not found: the Ghost button greys out, but the slider still fades these lines
+    key = ev("()=>PlaybackApp._shadow().key"); assert key, 'the model was asked for'
+    ev("k=>PlaybackApp.onHostMessage({cmd:'model_result', key:k, ok:false, reason:'No model in this plate file.'})", key); pg.wait_for_timeout(200)
+    assert ev("()=>document.getElementById('vGhost').disabled"), 'no model: the Ghost button is greyed out'
+    assert not ev("()=>document.getElementById('ghostFade').disabled"), 'no model, but ghosted lines: the slider still works'
+    ev("()=>{ const c = document.getElementById('shadowChk'); c.checked = false; c.onchange(); }"); pg.wait_for_timeout(200)
+    assert ev("()=>document.getElementById('ghostFade').disabled"), 'the shadow off: no ghosted lines, the slider greyed out'
+    ev("()=>{ const c = document.getElementById('shadowChk'); c.checked = true; c.onchange(); }"); pg.wait_for_timeout(300); seek(0.95)
+    assert not ev("()=>document.getElementById('ghostFade').disabled")
+    print('the See-through slider fades the ghosted lines: ok')
+
     # ---- lines in colour: the shell in the colours of the view, and the supports too (not see-through)
     ev("()=>PlaybackApp.setPrefs({pastLook: 'colour'})"); pg.wait_for_timeout(100); seek(0.95); co = past(); cq = sup()
     assert co['shown'] == g0['shown'] and co['c0'] != g0['c0'], 'the shell in colour'
