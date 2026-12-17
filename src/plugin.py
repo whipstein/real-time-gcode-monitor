@@ -1175,6 +1175,20 @@ def import_sent_plates(since=0.0):
 
 
 SENT_AFTER_START_S = 120.0           # a send this long after a print started (the printer's clock against the Mac's) is not that print
+SENT_BEFORE_SEND_S = 120.0           # a plate file written this long before a later send to the same printer is an older print's
+_NOT_SENDS = ("printer's job", "plate file of the send")      # marks that move a send or find its slice again: not a send of their own
+
+
+def last_send_to(dev, metas):
+    """When a print was last sent to the printer with serial `dev`, as far as anything says: the sends heard of since OrcaSlicer started
+    (one tied to no slice too) and the send marks the slices keep. 0 when no send named that printer."""
+    if not dev:
+        return 0.0
+    d = _dev(dev)
+    times = [r[0] for r in _SENT_EVENTS if r[1] != "printer" and r[5] == d]
+    for m in metas:
+        times += [float(x.get("t") or 0) for x in m.get("sent") or [] if _dev(x.get("dev")) == d and x.get("source") not in _NOT_SENDS]
+    return max(times or [0.0])
 
 
 def identified_send(metas, total, pct=-1, remain=-1, speed=0.0, dev=None, started=0.0):
@@ -1183,12 +1197,18 @@ def identified_send(metas, total, pct=-1, remain=-1, speed=0.0, dev=None, starte
     it was not sent after the print had started. One sent to this printer (`dev`, as OrcaSlicer said) comes before one whose printer is not
     known, however new: with two printers on the same model, the other printer's plate may have lost its printer (moved under build 91), and
     once a print has finished the printer may not say when it started (Matt's X2D, 15 Dec, picked again after its print: the A1's plate).
+    A plate written before the printer's latest send is not it either: a plate file (.gcode.3mf) sent as it is writes no plate file of its own,
+    and the A1's 13:08 plate, sent to it hours before and as many layers, was taken for the plate file Matt sent at 16:45 (16 Dec; the printer
+    still showed the last print's 100% while it prepared, which no slice's time contradicts), so Live showed that print and its model.
     None when there is none."""
     best, named = None, None
+    latest = last_send_to(dev, metas)
     for m in metas:
         sent = float(m.get("send_mtime") or 0)
         if sent <= 0 or m.get("id") == "legacy" or elsewhere(m, dev):        # (a plate sent to the other printer is not this one's print)
             continue
+        if latest and sent < latest - SENT_BEFORE_SEND_S:
+            continue        # this printer was sent something since: the plate an older print's (a plate file sent as it is writes no new one)
         if started > 0 and sent > started + SENT_AFTER_START_S:
             continue        # sent after this print had started: another printer's print (the same model on both, its send's printer not known)
         if total > 0 and total not in ({m.get("layers"), m.get("layers_declared")} - {None}):

@@ -249,6 +249,10 @@ assert 'Overhang_Test_tomi3d' in report and A1 not in report and X2D not in repo
 # file. The X2D's Live took the A1's slice as "identified" by its plate file: the newest such, not known to be another printer's, as many layers,
 # and at 43% both slices' times fit. But it was sent two minutes after the X2D's print had started: it cannot be that print.
 now = time.time()
+del mod._SENT_EVENTS[:]                                  # (this story's own sends only: the sends above happened "now", after its plates)
+for m in mod.list_captures():
+    if m['id'] not in (grey['id'], orange['id']) and m.get('sent'):
+        mm = mod._bare(m); mm['sent'] = [dict(x, t=now - 900) for x in m['sent']]; mod._write_meta(mm)
 for meta, t, marks in ((grey, now - 300, [{'t': now - 300, 'source': 'print_job', 'job': 'Overhang_Test_tomi3d', 'dev': X2D}]),
                        (orange, now - 150, [{'t': now - 100, 'source': "printer's job", 'job': 'Overhang_Test_tomi3d'}])):       # (no serial: the damage)
     mm = mod._bare(next(x for x in mod.list_captures() if x['id'] == meta['id'])); mm['send_mtime'] = t - 1; mm['sent'] = marks; mod._write_meta(mm)
@@ -273,6 +277,21 @@ for pid_, have, want in (('p2', 'k' + str(grey['id']), grey), ('p1', 'k' + str(g
     page.pick_worker('Overhang_Test_tomi3d', 273, have, state='finished', pct=100, remain=0, speed=1.0, started=0, pid=pid_)
     res = [x for x in drain() if x.get('cmd') == 'live_pick_result'][-1]
     assert res['found'] and res['stamp'] == 'k' + str(want['id']), ('a finished print, no start time: still its own slice', pid_, res)
+# ---- a plate file (.gcode.3mf) sent to the A1 as it is, after all this (Matt, 16 Dec): OrcaSlicer writes no plate file for it, so no slice is
+# known to be that send's plate. The A1's earlier plate has as many layers, and while the A1 prepares it still shows the last print's 100%, which
+# no slice's time contradicts: that plate was taken for the new print, and Live showed the old print and its model.
+assert mod.identified_send(mod.list_captures(), 273, 100, 0, 1.0, dev=A1)['id'] == orange['id'], 'before the new send: the A1\'s plate'
+mod._SENT_EVENTS.append((time.time(), 'print_job', 'Pattern_Plate_Speed_speeds.gcode', '-', 'not tied', mod._dev(A1)))
+assert mod.identified_send(mod.list_captures(), 273, 100, 0, 1.0, dev=A1) is None, 'sent something since: its old plate is not this print'
+assert mod.identified_send(mod.list_captures(), 273, 100, 0, 1.0, dev=X2D)['id'] == grey['id'], 'the X2D was not sent anything since: its plate still is'
+del mod._SENT_EVENTS[:]                                  # after a restart only the slices' marks say it
+mm = mod._bare(next(x for x in mod.list_captures() if x['id'] == wrong['id']))
+mm['sent'] = mm['sent'] + [{'t': time.time(), 'source': 'print_job', 'job': 'Pattern_Plate_Speed_speeds.gcode', 'dev': A1}]; mod._write_meta(mm)
+assert mod.identified_send(mod.list_captures(), 273, 100, 0, 1.0, dev=A1) is None, 'a send mark on a slice says it too'
+mm = mod._bare(next(x for x in mod.list_captures() if x['id'] == wrong['id']))
+mm['sent'] = mm['sent'][:-1] + [{'t': time.time(), 'source': "printer's job", 'job': 'x', 'dev': A1}]; mod._write_meta(mm)
+assert mod.identified_send(mod.list_captures(), 273, 100, 0, 1.0, dev=A1)['id'] == orange['id'], 'a send moved later is no new send'
 mod.import_sent_plates = real
 print('the same model sent to both printers: each printer\'s Live keeps its own send and slice: ok')
+print('a plate file sent as it is: an older plate sent to that printer is not taken for it: ok')
 print('two printers: all ok')
