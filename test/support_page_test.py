@@ -117,7 +117,7 @@ with sync_playwright() as p:
     seek(0.95); g0 = past(); q0 = sup(); a0 = ahead()
     assert q0['shown'] == w0['sup'] and a0['c0'] == q0['c0'], ('the same ghost under the layer and to come', q0['c0'], a0['c0'])
 
-    # ---- the Transparency slider (under Ghost) sets the ghosted lines too: 0 not there, 0.22 (the default) as they always were, 1 solid.
+    # ---- the Opacity slider (under Ghost) sets the ghosted lines too: 0 not there, 0.22 (the default) as they always were, 1 solid.
     # The see-through supports go evenly from an opacity of 0 to 0.16 to 1; the faded shell leans towards the background by 1 to 0.72 to 0.
     slide = lambda v: (ev("v=>{ const s = document.getElementById('ghostFade'); s.value = v; s.dispatchEvent(new Event('input')); }", v), pg.wait_for_timeout(400))
     between = lambda v, a0, a1, b_: a0 + (a1 - a0) * v / 0.22 if v <= 0.22 else a1 + (b_ - a1) * (v - 0.22) / 0.78
@@ -152,7 +152,7 @@ with sync_playwright() as p:
     assert ev("()=>document.getElementById('ghostFade').disabled"), 'the shadow off: no ghosted lines, the slider greyed out'
     ev("()=>{ const c = document.getElementById('shadowChk'); c.checked = true; c.onchange(); }"); pg.wait_for_timeout(300); seek(0.95)
     assert not ev("()=>document.getElementById('ghostFade').disabled")
-    print('the Transparency slider sets the ghosted lines: ok')
+    print('the Opacity slider sets the ghosted lines: ok')
 
     # ---- lines in colour: the shell in the colours of the view, and the supports too (not see-through)
     ev("()=>PlaybackApp.setPrefs({pastLook: 'colour'})"); pg.wait_for_timeout(100); seek(0.95); co = past(); cq = sup()

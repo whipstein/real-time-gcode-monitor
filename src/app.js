@@ -582,7 +582,7 @@
      Only what is still to be printed is drawn: a clipping plane follows the nozzle up, and the printed part below it shows in
      colour; with "Layer only" all of it is drawn. */
   const GHOST_LINE_ALPHA = 0.16, SHADOW_CREASE = 40;       // creases sharper than this (degrees) stay sharp
-  /* The Transparency slider under the Ghost button: the opacity of the ghost, from 0 (not there at all) to 1 (solid); 0.22 to begin with,
+  /* The Opacity slider under the Ghost button: the opacity of the ghost, from 0 (not there at all) to 1 (solid); 0.22 to begin with,
      how it always looked. (Build 101 kept it the other way round, as how see-through in percent: such a setting is read over.) */
   const GHOST_OPACITY = 0.22;
   const ghostOpacity = () => {
@@ -861,7 +861,7 @@
     const bgc = hexRGB(cssVar('--bg', '#1e2023'));         // (in the space the line colours are in, which the scene's own colour is not)
     const cols = String(job.config.filament_colour || job.config.extruder_colour || '').split(/[;,]/).map((t) => t.trim()).filter(Boolean);
     const tint = cols.map((c) => shadowRGB(hexRGB(c))), neutral = shadowRGB(hexRGB('#9aa3ab'));
-    const FADE = ghostLineFade();                        // how much of the background a faded line takes (the Transparency slider)
+    const FADE = ghostLineFade();                        // how much of the background a faded line takes (the Opacity slider)
     let o = reverse ? n - 1 : 0; const step = reverse ? -1 : 1;
     for (let i = 0; i < set.keep.length; i++) {
       if (!set.keep[i]) continue;
@@ -1479,7 +1479,7 @@
   $('vMouse').onclick = () => { const m = C.dragMap(prefs.drag, prefs.swapMouse); setDrag('left', m.right); setDrag('right', m.left); };
   $('pastSel').onchange = () => { prefs.pastLook = $('pastSel').value; savePrefs(); R.pastDirty = true; if (job) updateScene(true); syncShadow(); };
   /* The ghost of the model (the shadow): the option in Options and the Ghost button in the Model box turn it on and off, and always show
-     the same. The Transparency slider under the button sets its opacity (and the ghosted lines'); it is greyed out while there is no ghost to see. */
+     the same. The Opacity slider under the button sets its opacity (and the ghosted lines'); it is greyed out while there is no ghost to see. */
   /* The button is greyed out when there is no model to show: no print open, the page is not running in OrcaSlicer (the model comes from
      the plugin), or the model was asked for and none was found. Until it is asked for (the ghost off), whether there is one is not known,
      so the button stays usable. After a failure the option in Options, switched off and on, looks again. */
