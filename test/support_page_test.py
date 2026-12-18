@@ -230,7 +230,7 @@ with sync_playwright() as p:
     # ---- the problem report
     rep = ev("()=>PlaybackApp.reportText()")
     line = rep.split('still to come')[1].split('\n')[0]; assert 'support segments' in line and str(w0['sup']) in line, line
-    assert 'support segments shown, see-through' in rep.split('supports under')[1].split('\n')[0], 'the report counts the supports under the layer'
+    assert 'support segments shown, see-through' in rep.split('supports with All Layers off')[1].split('\n')[0], 'the report counts the supports under the layer'
 
     # ---- a print without supports: nothing to draw, nothing changed
     ev("t=>PlaybackApp.loadText(t,{name:'Cyl test.gcode'})", BAMBU); pg.wait_for_timeout(900)

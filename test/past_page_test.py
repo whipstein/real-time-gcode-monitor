@@ -116,7 +116,7 @@ with sync_playwright() as p:
     assert ev("()=>document.getElementById('pastSel').value") == 'colour'
     ev("()=>{ const e = document.getElementById('pastSel'); e.value = 'mesh'; e.dispatchEvent(new Event('change')); }")
     pg.wait_for_function("()=>window.__got.some(m=>m.cmd==='save_prefs' && m.prefs.pastLook==='mesh')", timeout=5000)
-    assert 'the model' in ev("()=>PlaybackApp.reportText()").split('printed layers under')[1].split('\n')[0], 'the problem report says which look'
+    assert 'the model' in ev("()=>PlaybackApp.reportText()").split('printed layers with All Layers off')[1].split('\n')[0], 'the problem report says which look'
     assert not errs, errs
     print('printed-lines ghost page: all ok')
     b.close()

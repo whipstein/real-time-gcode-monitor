@@ -116,3 +116,17 @@ page.on_message({'cmd': 'save_prefs', 'prefs': {'camViewBy': {'p2': {'fov': 90}}
 assert page.prefs()['camViewBy'] == {'p2': {'fov': 90}} and json.loads(page.get_config())['prefs']['camViewBy'] == {'p2': {'fov': 90}}
 page.on_message({'cmd': 'save_prefs', 'prefs': {'camViewBy': 7}}); assert page.prefs()['camViewBy'] == {}
 print('the Cam view settings of each printer are kept with the preferences: ok')
+
+# the two Opacity sliders (the ghost's, and the layers' under All Layers) and the folded boxes are kept too; nothing is handed back for them
+# until they are kept (a default would overwrite what the tab holds), and a wrong type is not kept
+page.on_message({'cmd': 'save_prefs', 'prefs': {}})
+q = page.prefs(); assert not any(k in q for k in ('ghostOpacity', 'layersOpacity', 'boxClosed')), q
+page.on_message({'cmd': 'save_prefs', 'prefs': {'ghostOpacity': 0.45, 'layersOpacity': 1, 'boxClosed': {'gMouse': True}}})
+q = page.prefs(); assert q['ghostOpacity'] == 0.45 and q['layersOpacity'] == 1 and q['boxClosed'] == {'gMouse': True}, q
+cfg = json.loads(page.get_config())['prefs']; assert cfg['layersOpacity'] == 1 and cfg['ghostOpacity'] == 0.45, cfg
+payload.clear(); page.on_message({'cmd': 'hello'})
+sent = [m for m in payload if m.get('cmd') == 'status']
+assert sent and sent[-1]['prefs']['layersOpacity'] == 1 and sent[-1]['prefs']['ghostOpacity'] == 0.45, 'handed back to the tab'
+page.on_message({'cmd': 'save_prefs', 'prefs': {'ghostOpacity': 'x', 'layersOpacity': True, 'boxClosed': [1]}})
+q = page.prefs(); assert not any(k in q for k in ('ghostOpacity', 'layersOpacity', 'boxClosed')), q
+print('the Opacity sliders and the folded boxes are kept with the preferences: ok')

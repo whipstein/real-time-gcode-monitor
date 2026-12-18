@@ -13,7 +13,7 @@ window.orca = { postMessage: (m) => { window.__got.push(m); }, onMessage: (cb) =
 LONG_NAME = '/var/folders/mz/6cwxk97148s9x022y33sp09r0000gn/T/orcaslicer_501/orcaslicer_model/Sun_Nov_15/00_35_52#83961#3488/Metadata/.83961.7.gcode'
 TIMING = 'Learned from your printer · 3h 45m 6s'
 LIVE = 'Live · layer 35 / 207 · 43% · Standard ×1.00'
-BUTTONS = ['expBtn', 'optBtn']      # (Color, Travel, Layer only, Follow and Fixed are in the Model box at the right of the view)
+BUTTONS = ['expBtn', 'optBtn']      # (Color, Travel, All Layers, Follow and Fixed are in the Model box at the right of the view)
 
 with sync_playwright() as p:
     b = p.chromium.launch(args=["--use-gl=swiftshader", "--enable-webgl", "--ignore-gpu-blocklist"]); errs = []

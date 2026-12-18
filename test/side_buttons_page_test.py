@@ -1,5 +1,5 @@
 """The buttons at the right of the view, in three small boxes that fold away from their headings: Camera (Iso, Top, Front, Cam, Mine, Fit), Mouse (L<->R) and Model (Color,
-Travel, Layer only, Follow, Fixed, Ghost); the top bar keeps only Export and Options. The Ghost button shows and hides the ghost of the
+Travel, All Layers, the camera's Free/Follow/Fixed drop-down, Ghost); the top bar keeps only Export and Options. The Ghost button shows and hides the ghost of the
 model (the shadow), the same as the option in Options, and the two always agree; it is lit while the ghost is on and greyed out when
 there is no model to show; the Opacity slider under it sets the ghost's opacity (1 solid, 0 not there). The printer card sits to the left of
 the boxes. Browser test; run after `python3 build.py`."""
@@ -25,7 +25,7 @@ window.orca = { postMessage: (m) => { window.__got.push(m);
   onMessage: (cb) => window.__handlers.push(cb) };
 """ % BOX
 GROUPS = {'gCamera': ['vIso', 'vTop', 'vFront', 'vCam', 'vMine', 'vFit'], 'gMouse': ['vMouse'],
-          'gModel': ['colorSel', 'tTravel', 'tLayer', 'tFollow', 'tFixed', 'vGhost']}
+          'gModel': ['colorSel', 'tTravel', 'tLayer', 'camMode', 'vGhost']}
 
 
 def open_page(b, init):
@@ -104,15 +104,25 @@ with sync_playwright() as p:
     lit = lambda id: ev("id=>document.getElementById(id).classList.contains('on')", id)
     before = lit('tTravel'); pg.click('#tTravel'); settle(); assert lit('tTravel') != before, 'Travel'
     pg.click('#tTravel'); settle(); assert lit('tTravel') == before
-    before = lit('tLayer'); pg.click('#tLayer'); settle(); assert lit('tLayer') != before, 'Layer only'
+    before = lit('tLayer'); pg.click('#tLayer'); settle(); assert lit('tLayer') != before, 'All Layers'
     pg.click('#tLayer'); settle()
-    pg.click('#tFixed'); settle(); assert lit('tFixed') and not lit('tFollow'), 'Fixed'
-    pg.click('#tFollow'); settle(); assert lit('tFollow') and not lit('tFixed'), 'Follow'
-    pg.click('#tFollow'); settle()
+    # Follow and Fixed: one drop-down, Free (neither, the default), Follow or Fixed; kept as the two settings they always were
+    cam = lambda: ev("()=>{ const s = document.getElementById('camMode'), p = (window.__got.filter(m => m.cmd === 'save_prefs').pop() || {prefs: {}}).prefs;"
+                     " return { v: s.value, opts: [...s.options].map(o => o.value + ':' + o.text), follow: !!p.follow, fixed: !!p.fixed, title: s.title }; }")
+    c = cam(); assert c['v'] == 'free' and c['opts'] == ['free:Free', 'follow:Follow', 'fixed:Fixed'], ('Free to begin with; three choices', c)
+    assert ev("()=>document.getElementById('camMode').tagName") == 'SELECT' and ev("()=>!document.getElementById('tFollow') && !document.getElementById('tFixed')"), 'a drop-down, not two buttons'
+    pg.select_option('#camMode', 'fixed'); settle(); c = cam(); assert c['v'] == 'fixed' and c['fixed'] and not c['follow'] and 'still' in c['title'], ('Fixed', c)
+    pg.select_option('#camMode', 'follow'); settle(); c = cam(); assert c['v'] == 'follow' and c['follow'] and not c['fixed'] and 'nozzle' in c['title'], ('Follow: Fixed goes', c)
+    pg.select_option('#camMode', 'free'); settle(); c = cam(); assert c['v'] == 'free' and not c['follow'] and not c['fixed'], ('Free: neither', c)
+    pg.click('#vTop'); pg.keyboard.press('x'); settle(); c = cam(); assert c['v'] == 'fixed' and c['fixed'], ('X: Fixed', c)
+    pg.keyboard.press('f'); settle(); c = cam(); assert c['v'] == 'follow' and c['follow'] and not c['fixed'], ('F: Follow', c)
+    pg.keyboard.press('f'); settle(); c = cam(); assert c['v'] == 'free' and not c['follow'], ('F again: Free', c)
+    ev("()=>PlaybackApp.setPrefs({fixed: true, follow: false})"); settle(); assert cam()['v'] == 'fixed', 'settings put back: the drop-down follows'
+    ev("()=>PlaybackApp.setPrefs({fixed: false})"); settle(); assert cam()['v'] == 'free'
     pg.select_option('#colorSel', 'speed'); settle()
     assert ev("()=>window.__got.filter(m => m.cmd === 'save_prefs').pop().prefs.color") == 'speed', 'Color'
     pg.select_option('#colorSel', 'feature'); settle()
-    print('Color, Travel, Layer only, Follow and Fixed work from the box: ok')
+    print('Color, Travel, All Layers and the Free/Follow/Fixed drop-down work from the box: ok')
 
     # ---- Ghost
     state = lambda: ev("""()=>{ const g = document.getElementById('vGhost'), s = PlaybackApp._shadow();
@@ -156,8 +166,8 @@ with sync_playwright() as p:
     f = typed('abc'); assert f['label'] == '0.60' and abs(f['alpha'] - 0.6) < 1e-6, ('not a number: put back as it was', f)
     f = typed('0.1', 'Escape'); assert f['label'] == '0.60' and abs(f['alpha'] - 0.6) < 1e-6, ('Escape: left as it was', f)
     f = typed('0,35'); assert f['label'] == '0.35' and abs(f['alpha'] - 0.35) < 1e-6, ('a decimal comma', f)
-    follow = ev("()=>document.getElementById('tFollow').classList.contains('on')")
-    typed('f'); assert ev("()=>document.getElementById('tFollow').classList.contains('on')") == follow, 'typing in the box is not a shortcut (F: Follow)'
+    follow = ev("()=>document.getElementById('camMode').value")
+    typed('f'); assert ev("()=>document.getElementById('camMode').value") == follow, 'typing in the box is not a shortcut (F: Follow)'
     pg.click('#ghostFadeV'); pg.keyboard.type('9'); pg.click('#vTop'); settle()
     assert fade()['label'] == '1.00', 'clicking away sets what was typed too'
     setv(0.45)

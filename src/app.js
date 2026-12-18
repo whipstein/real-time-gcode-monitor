@@ -349,7 +349,7 @@
     shell: null,                // the shell's segments (shellSegments): outer and overhang walls, top and bottom surfaces
     sup: null,                  // the support segments (supports, their interface and transition)
     past: null, pastDirty: true, pastShown: 0,
-    pastSup: null, pastSupShown: 0,   // the supports already printed, under the layer shown (Layer only with the shadow)
+    pastSup: null, pastSupShown: 0,   // the supports already printed, under the layer shown (All Layers off, with the shadow)
     ahead: null, aheadShown: 0, // the supports still to be printed, as a ghost (with the shadow)
     partial: null,              // the segment being printed right now
     travel: null,
@@ -359,6 +359,8 @@
     modelKey: '', modelCorners: null, modelTool: 0, modelWhy: '',     // modelWhy: why there is none, when it failed
   };
   let lineMat = null, lineMatPartial = null, lineMatGhost = null, thinMat = null, thinMatGhost = null;
+  let lineMatFade = null, lineMatDepth = null, thinMatFade = null, thinMatDepth = null;   // the layers under the one being printed, see-through (All Layers' Opacity)
+  const fatMats = () => (lineMat ? [lineMat, lineMatPartial, lineMatGhost, lineMatFade, lineMatDepth] : []);
   function lineWidth() { return Math.max(0.2, (job && job.machine.nozzle) ? job.machine.nozzle * 1.05 : 0.42); }
 
   function makeLines(pos, col, count, bead, ghost) {            // ghost: see-through, as the model's shadow is
@@ -528,8 +530,18 @@
       lineMat = shadedLineMaterial(); lineMatPartial = shadedLineMaterial(); lineMatGhost = shadedLineMaterial();
       thinMat = new THREE.LineBasicMaterial({ vertexColors: true });
       for (const m of [lineMatGhost, thinMatGhost = new THREE.LineBasicMaterial({ vertexColors: true })]) { m.transparent = true; m.opacity = ghostLineAlpha(); m.depthWrite = false; }
+      // the faded layers: drawn first only into the depth buffer, then in colour, see-through, where they are the nearest (see layersOpacity)
+      lineMatFade = shadedLineMaterial(); thinMatFade = new THREE.LineBasicMaterial({ vertexColors: true });
+      for (const m of [lineMatFade, thinMatFade]) {
+        m.transparent = true; m.depthWrite = false;
+        // Each pixel takes its colour once: where two lines meet, their rounded ends lie at the very same depth, and both would be blended
+        // in (bright specks at every joint). The first to land marks the pixel in the stencil buffer and the second is turned away.
+        m.stencilWrite = true; m.stencilRef = 1; m.stencilFunc = THREE.NotEqualStencilFunc; m.stencilZPass = THREE.ReplaceStencilOp;
+      }
+      lineMatDepth = shadedLineMaterial(); thinMatDepth = new THREE.LineBasicMaterial();
+      for (const m of [lineMatDepth, thinMatDepth]) { m.transparent = true; m.colorWrite = false; }      // (transparent: drawn after everything solid)
     }
-    lineMat.linewidth = lineWidth(); lineMatPartial.linewidth = lineWidth(); lineMatGhost.linewidth = lineWidth();
+    for (const m of fatMats()) m.linewidth = lineWidth();
     resize();
   }
 
@@ -580,7 +592,7 @@
      filament. It is not rebuilt from the toolpaths (that would show layers): the plugin finds the model among the parts OrcaSlicer
      has open, the tab sending the size and place of the print so it can tell which one this print is, and sends its triangles.
      Only what is still to be printed is drawn: a clipping plane follows the nozzle up, and the printed part below it shows in
-     colour; with "Layer only" all of it is drawn. */
+     colour; with All Layers off all of it is drawn. */
   const GHOST_LINE_ALPHA = 0.16, SHADOW_CREASE = 40;       // creases sharper than this (degrees) stay sharp
   /* The Opacity slider under the Ghost button: the opacity of the ghost, from 0 (not there at all) to 1 (solid); 0.22 to begin with,
      how it always looked. (Build 101 kept it the other way round, as how see-through in percent: such a setting is read over.) */
@@ -676,8 +688,11 @@
 
   function rebuildObjects() {
     ensureMaterials();
+    if (R.mainDepth) bedGroup.remove(R.mainDepth);         // (its geometry is R.main's, freed with it)
     disposeObj(R.main); disposeObj(R.layerObj); disposeObj(R.partial); disposeObj(R.past); disposeObj(R.pastSup); disposeObj(R.ahead);
     R.main = makeLines(R.pos, R.col, 0, R.bead); bedGroup.add(R.main);
+    R.mainDepth = R.main.userData.thin ? new THREE.LineSegments(R.main.geometry, thinMatDepth) : new THREE.LineSegments2(R.main.geometry, lineMatDepth);
+    R.mainDepth.frustumCulled = false; R.mainDepth.visible = false; R.mainDepth.renderOrder = 1; bedGroup.add(R.mainDepth);
     R.layerObj = null; R.layerObjLayer = -1; R.past = null; R.pastSup = null; R.ahead = null; R.pastDirty = true;
     const pg = new THREE.LineSegmentsGeometry();
     pg.setPositions(new Float32Array(6)); pg.setColors(new Float32Array(6));
@@ -701,7 +716,7 @@
     const pxAng = 2 * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2) / (canvas.clientHeight || 1);
     const done = R.extPrefix[Math.min(curMove, job.moves)] || 0;
     let a = 0, b = done;
-    if (prefs.layerOnly && R.layerObj) a = R.layerObj.userData.base;
+    if ((prefs.layerOnly || layersOpacity() <= 0) && R.layerObj) a = R.layerObj.userData.base;      // (the layers below not shown)
     const pos = R.pos, bead = R.bead, thin = prefs.lines === 'thin', lw = lineWidth();
     let bestT = Infinity, bx = 0, by = 0, bz = 0;
     for (let s = a; s < b; s++) {
@@ -835,7 +850,7 @@
              x: P[a] + (P[a + 3] - P[a]) * st.frac, y: P[a + 1] + (P[a + 4] - P[a + 1]) * st.frac, z: P[a + 2] + (P[a + 5] - P[a + 2]) * st.frac };
   }
 
-  /* "Layer only" with the model's shadow: the layers already printed are drawn as the shell they made (outer and overhang walls, top and bottom
+  /* All Layers off with the model's shadow: the layers already printed are drawn as the shell they made (outer and overhang walls, top and bottom
      surfaces), from the printed lines themselves, in place of the raw model, in their colours or ghosted (faded into the background, in the
      filament's colour). One object holds all of the shell, and it is revealed up to the layer being printed.
      The supports are drawn apart from the shell, since the model has none: the ones already printed, under the layer being printed (in the
@@ -896,6 +911,22 @@
     bedGroup.add(R.layerObj);
   }
 
+  /* "All Layers" (the button; off, only the layer being printed is drawn, as "Layer only" was) and the Opacity slider under it: how solid the
+     layers under the one being printed are, from 1 (solid, as always) to 0 (not there, the layer being printed alone). The layer being printed
+     stays solid. Below 1 the layers under it are drawn twice: first only into the depth buffer, then in colour where they are the nearest, so
+     they look like one see-through part (you see its outside) and not like every line inside it piled up. */
+  const layersOpacity = () => {
+    const v = prefs.layersOpacity == null ? NaN : +prefs.layersOpacity;
+    return isFinite(v) ? Math.round(Math.min(1, Math.max(0, v)) * 100) / 100 : 1;
+  };
+  function mainLook(below) {                             // R.main solid, or see-through (0 < below < 1)
+    const faded = below > 0 && below < 1, thin = R.main.userData.thin;
+    R.main.material = faded ? (thin ? thinMatFade : lineMatFade) : (thin ? thinMat : lineMat);
+    R.main.renderOrder = faded ? 2 : 0;                  // (after its depth, which is drawn after everything solid)
+    if (faded) R.main.material.opacity = below;
+    R.mainDepth.visible = faded && R.main.visible;
+  }
+
   const tmpCol = [0, 0, 0];
   function updateScene(force) {
     if (!job) return;
@@ -905,14 +936,18 @@
     const done = R.extPrefix[nz.k];           // segments fully printed before this move
     const layerIdx = job.layer[nz.k];
 
-    if (prefs.layerOnly) {
-      R.main.visible = false;
+    const below = prefs.layerOnly ? 0 : layersOpacity();     // how solid the layers under the one being printed are
+    if (below < 1) {
+      // the layer being printed on its own, solid; the ones below it see-through over their own depth, or (Layer only, or an opacity of 0) not there
       setLayerOnlyObject(layerIdx);
       if (R.layerObj) { R.layerObj.visible = true; setCount(R.layerObj, Math.max(0, done - R.layerObj.userData.base)); }
+      R.main.visible = below > 0; lastShown = -1;
+      if (below > 0) setCount(R.main, R.layerObj ? R.layerObj.userData.base : done);
     } else {
       R.main.visible = true; if (R.layerObj) R.layerObj.visible = false;
       if (done !== lastShown || force) { setCount(R.main, done); lastShown = done; }
     }
+    mainLook(below);
     // the layers already printed, as their shell lines, under the layer shown
     R.pastShown = 0;
     if (pastWanted() && R.layerObj) {
@@ -1377,7 +1412,7 @@
       case '+': case '=': bumpSpeed(1); break;
       case '-': case '_': bumpSpeed(-1); break;
       case 't': case 'T': toggle('travel', $('tTravel')); break;
-      case 'l': case 'L': toggle('layerOnly', $('tLayer')); break;
+      case 'l': case 'L': setAllLayers(!!prefs.layerOnly); break;
       case 'f': case 'F': cameraMode('follow'); break;
       case 'x': case 'X': cameraMode('fixed'); break;
       case 'g': case 'G': setCodeOpen(!codeOpen); break;
@@ -1386,10 +1421,10 @@
   });
 
   /* ------------------------------------------------------------------ options */
-  function toggle(key, btn) { prefs[key] = !prefs[key]; btn.classList.toggle('on', prefs[key]); savePrefs(); updateScene(true); if (key === 'layerOnly') syncShadow(); }
+  function toggle(key, btn) { prefs[key] = !prefs[key]; btn.classList.toggle('on', prefs[key]); savePrefs(); updateScene(true); }
   function syncOptionUI() {
-    $('tTravel').classList.toggle('on', prefs.travel); $('tLayer').classList.toggle('on', prefs.layerOnly);
-    $('tFollow').classList.toggle('on', !!prefs.follow && !prefs.fixed); $('tFixed').classList.toggle('on', !!prefs.fixed);
+    $('tTravel').classList.toggle('on', prefs.travel); syncLayers();
+    syncCamMode();
     $('colorSel').value = prefs.color; $('motionSel').value = prefs.motion; $('lineSel').value = prefs.lines;
     $('timingSel').value = prefs.timing; showSpeed(); $('learnChk').checked = prefs.learn !== false; $('bgLearnChk').checked = prefs.learnBackground !== false; $('bgLearnChk').disabled = prefs.learn === false; renderLearn();
     $('pauseLeaveChk').checked = prefs.pauseOnLeave !== false; $('prnChk').checked = prefs.printerCard !== false;
@@ -1483,7 +1518,7 @@
   /* The button is greyed out when there is no model to show: no print open, the page is not running in OrcaSlicer (the model comes from
      the plugin), or the model was asked for and none was found. Until it is asked for (the ghost off), whether there is one is not known,
      so the button stays usable. After a failure the option in Options, switched off and on, looks again. */
-  function linesGhosted() {                             // with the shadow on: are some lines drawn as a ghost (supports, or the printed shell under "Layer only")?
+  function linesGhosted() {                             // with the shadow on: are some lines drawn as a ghost (supports, or the printed shell with All Layers off)?
     return !!(prefs.shadow && job && R.built === job && ((R.sup && R.sup.count > 0) || (prefs.layerOnly && pastLook() === 'ghost' && R.shell && R.shell.count > 0)));
   }
   function syncShadow() {
@@ -1517,23 +1552,25 @@
     savePrefs();
   }
   $('ghostFade').oninput = () => setGhostOpacity(+$('ghostFade').value, 120);
-  /* The value beside "Opacity" can be typed in: Enter (or clicking away) sets it, Escape leaves it as it was. 0 to 1, as the slider; "45%" is
-     taken as 0.45, and a number out of range is brought inside it. Anything that is not a number puts the value back. */
-  const fadeTyped = $('ghostFadeV');
-  fadeTyped.onfocus = () => fadeTyped.select();
-  function commitTyped() {                               // (said here, not left to the browser's change event: a value the page set meanwhile hides it)
-    const t = fadeTyped.value.trim().replace(',', '.');
-    if (t === ghostOpacity().toFixed(2)) return;
-    let v = parseFloat(t);
-    if (/%$/.test(t)) v /= 100;
-    if (!isFinite(v)) { fadeTyped.value = ghostOpacity().toFixed(2); return; }
-    setGhostOpacity(v, 0);
+  /* The value beside each "Opacity" can be typed in: Enter (or clicking away) sets it, Escape leaves it as it was. 0 to 1, as the slider; "45%"
+     is taken as 0.45, and a number out of range is brought inside it. Anything that is not a number puts the value back. */
+  function typedValue(box, get, set) {
+    box.onfocus = () => box.select();
+    const commit = () => {                               // (said here, not left to the browser's change event: a value the page set meanwhile hides it)
+      const t = box.value.trim().replace(',', '.');
+      if (t === get().toFixed(2)) return;
+      let v = parseFloat(t);
+      if (/%$/.test(t)) v /= 100;
+      if (!isFinite(v)) { box.value = get().toFixed(2); return; }
+      set(v, 0);
+    };
+    box.onkeydown = (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); commit(); box.blur(); }
+      else if (e.key === 'Escape') { box.value = get().toFixed(2); box.blur(); }
+    };
+    box.onblur = commit;
   }
-  fadeTyped.onkeydown = (e) => {
-    if (e.key === 'Enter') { e.preventDefault(); commitTyped(); fadeTyped.blur(); }
-    else if (e.key === 'Escape') { fadeTyped.value = ghostOpacity().toFixed(2); fadeTyped.blur(); }
-  };
-  fadeTyped.onblur = commitTyped;
+  typedValue($('ghostFadeV'), ghostOpacity, setGhostOpacity);
   /* The boxes of buttons at the right of the view fold away with a click on their heading, and open again the same way; remembered */
   const BOX_NAMES = { gCamera: 'Camera', gMouse: 'Mouse', gModel: 'Model' };
   function syncBoxes() {
@@ -1551,21 +1588,45 @@
   $('aaSel').onchange = () => { prefs.aa = $('aaSel').value; savePrefs(); $('aaNote').textContent = aaCaption(); aaChanged(); };
   $('softSel').onchange = () => { const m = $('softSel').value; prefs.softenMode = m; prefs.soften = m !== 'off'; savePrefs(); aaChanged(); };
   $('tTravel').onclick = () => toggle('travel', $('tTravel'));
-  $('tLayer').onclick = () => toggle('layerOnly', $('tLayer'));
-  /* Camera: "Follow" glides the camera along with the nozzle; "Fixed" keeps the camera, the bed and the print still and
-     lets only the nozzle move (a bed-slinger's bed then stops sliding). They exclude each other; with neither on the
-     camera stays where you put it and the printer's own motion shows. Switching must not make the print jump on screen. */
-  function cameraMode(key) {
-    const on = !prefs[key], other = key === 'follow' ? 'fixed' : 'follow';
+  /* "All Layers" (lit: every layer printed so far; out: only the layer being printed, the old "Layer only", which is what the setting still
+     keeps) and the Opacity slider under it, for the layers under the one being printed; greyed out while All Layers is off. */
+  function syncLayers() {
+    const all = !prefs.layerOnly, b = $('tLayer');
+    b.classList.toggle('on', all); b.setAttribute('aria-pressed', all ? 'true' : 'false');
+    b.title = all ? 'All the layers printed so far are shown: click to show only the layer being printed (L)' : 'Only the layer being printed is shown: click to show all the layers printed so far (L)';
+    const o = layersOpacity(), sl = $('layersFade');
+    sl.value = o; if (document.activeElement !== $('layersFadeV')) $('layersFadeV').value = o.toFixed(2);
+    sl.disabled = !all; $('layersFadeV').disabled = !all; $('layersFadeL').classList.toggle('off', !all);
+  }
+  function setAllLayers(on) { prefs.layerOnly = !on; savePrefs(); syncLayers(); updateScene(true); syncShadow(); }
+  $('tLayer').onclick = () => setAllLayers(!!prefs.layerOnly);
+  function setLayersOpacity(v) {
+    prefs.layersOpacity = v;
+    const o = layersOpacity(); $('layersFade').value = o; $('layersFadeV').value = o.toFixed(2);
+    if (job) updateScene(true);
+    savePrefs();
+  }
+  $('layersFade').oninput = () => setLayersOpacity(+$('layersFade').value);
+  typedValue($('layersFadeV'), layersOpacity, setLayersOpacity);
+  /* Camera, picked from one drop-down: "Follow" glides the camera along with the nozzle; "Fixed" keeps the camera, the bed and the print
+     still and lets only the nozzle move (a bed-slinger's bed then stops sliding); "Free" (neither) leaves the camera where you put it and
+     the printer's own motion shows. Kept as the two settings they always were (Fixed wins should both be set). F and X still switch
+     Follow and Fixed on and off. Switching must not make the print jump on screen. */
+  const camModeOf = () => (prefs.fixed ? 'fixed' : prefs.follow ? 'follow' : 'free');
+  function syncCamMode() {
+    const sel = $('camMode'), m = camModeOf();
+    sel.value = m; sel.title = 'Camera: ' + sel.options[sel.selectedIndex].title;
+  }
+  function setCamMode(mode) {
     const before = bedGroup.position.y;                          // where the bed sits in the scene right now
-    prefs[key] = on; if (on) prefs[other] = false;
-    $('tFollow').classList.toggle('on', !!prefs.follow); $('tFixed').classList.toggle('on', !!prefs.fixed);
+    prefs.follow = mode === 'follow'; prefs.fixed = mode === 'fixed';
+    syncCamMode();
     savePrefs(); updateScene(true);
     const shift = bedGroup.position.y - before;                  // the bed stopped (or started) sliding: carry the camera with it
     if (shift) { controls.target.y += shift; camera.position.y += shift; controls.sync(); controls.update(); dirty = true; }
   }
-  $('tFollow').onclick = () => cameraMode('follow');
-  $('tFixed').onclick = () => cameraMode('fixed');
+  function cameraMode(key) { setCamMode(camModeOf() === key ? 'free' : key); }      // the F and X keys
+  $('camMode').onchange = () => setCamMode($('camMode').value);
   function recolor() {
     if (!job) return;
     computeColors();
@@ -1887,10 +1948,13 @@
     const key = samples + 'x' + scale;
     let rt = AA.targets.get(key);
     if (!rt) {
-      rt = new THREE.WebGLRenderTarget(w * scale, h * scale, { samples, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: true, stencilBuffer: false });
+      rt = new THREE.WebGLRenderTarget(w * scale, h * scale, { samples, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: true, stencilBuffer: true });
       // three gives a target's own depth buffer 16 bits, and the bed grid and the lines on it then fight over every pixel. A depth
-      // texture of the unsigned-int kind is 24 bits, like the screen's.
-      rt.depthTexture = new THREE.DepthTexture(w * scale, h * scale, THREE.UnsignedIntType);
+      // texture is 24 bits, like the screen's. It holds a stencil too (the faded layers under All Layers use it, see ensureMaterials):
+      // the multisampled buffer it is copied from has one, and a copy between a depth-and-stencil buffer and a depth-only texture fails,
+      // leaving the picture black.
+      rt.depthTexture = new THREE.DepthTexture(w * scale, h * scale, THREE.UnsignedInt248Type);
+      rt.depthTexture.format = THREE.DepthStencilFormat;
       AA.targets.set(key, rt);
     } else if (rt.width !== w * scale || rt.height !== h * scale) rt.setSize(w * scale, h * scale);
     return rt;
@@ -1983,7 +2047,7 @@
     const w = Math.max(1, r.width), h = Math.max(1, r.height);
     renderer.setSize(w, h, false);
     setAspect(w, h);
-    if (lineMat) { lineMat.resolution.set(w, h); lineMatPartial.resolution.set(w, h); lineMatGhost.resolution.set(w, h); }
+    for (const m of fatMats()) m.resolution.set(w, h);
     AA.step = AA_REFINE; dirty = true; drawTimeline();
     fitLegend();
   }
@@ -2641,8 +2705,9 @@
                           [...held].map(([id, h]) => id + ' ' + (h.meta.name || '?') + (h.stamp ? ' (stamp ' + h.stamp + ')' : '')).join(', '));
     L.push('anti-aliasing: ' + aaMode() + '; soften ' + softenMode() + '; screen multisampling ' + AA.samples + ' (requested ' + AA.attrAA + ', up to ' + AA.maxSamples + '); ' +
            (AA.webgl2 ? 'WebGL 2' : 'WebGL 1') + '; target ' + AA.w + 'x' + AA.h + ' at ' + AA.scale + 'x; refine ' + AA.refined + '/' + AA_REFINE + '; accumulation ' + (AA.acc ? (AA.accHalf ? 'half float' : '8 bit') : 'none'));
-    L.push('printed layers under "Layer only" (with the shadow): ' + ({ ghost: 'ghosted lines', colour: 'lines in colour', mesh: 'the model' }[pastLook()]) + (job && prefs.layerOnly && prefs.shadow ? (pastWanted() ? ', ' + R.pastShown + ' of ' + R.shell.count + ' shell segments shown' : ', not used here (' + (pastLook() === 'mesh' ? 'the model is chosen' : 'no shell lines in this print') + ')') : ''));
-    L.push('supports under "Layer only" (with the shadow): ' + (job && prefs.layerOnly && prefs.shadow ? (pastSupWanted() ? R.pastSupShown + ' of ' + R.sup.count + ' support segments shown, ' + (pastLook() === 'colour' ? 'in colour' : 'see-through') : 'none in this print') : 'not used here') +
+    L.push('layers shown: ' + (prefs.layerOnly ? 'only the layer being printed (All Layers off)' : 'all of them, the ones under the layer being printed at an opacity of ' + layersOpacity().toFixed(2)));
+    L.push('printed layers with All Layers off (with the shadow): ' + ({ ghost: 'ghosted lines', colour: 'lines in colour', mesh: 'the model' }[pastLook()]) + (job && prefs.layerOnly && prefs.shadow ? (pastWanted() ? ', ' + R.pastShown + ' of ' + R.shell.count + ' shell segments shown' : ', not used here (' + (pastLook() === 'mesh' ? 'the model is chosen' : 'no shell lines in this print') + ')') : ''));
+    L.push('supports with All Layers off (with the shadow): ' + (job && prefs.layerOnly && prefs.shadow ? (pastSupWanted() ? R.pastSupShown + ' of ' + R.sup.count + ' support segments shown, ' + (pastLook() === 'colour' ? 'in colour' : 'see-through') : 'none in this print') : 'not used here') +
            '; still to come, see-through in the shadow: ' + (job && prefs.shadow ? (aheadWanted() ? R.aheadShown + ' of ' + R.sup.count + ' support segments' : 'none in this print') : 'off (no shadow)'));
     L.push('large timer: ' + (prefs.timeShow === 'remaining' ? 'time left' : 'time passed') + '; saved view: ' + (savedView() ? 'yes (' + (startView() === 'custom' ? 'new prints open in it' : 'new prints open in the isometric view') + (savedView().cam ? ', with the camera\u2019s lens' : '') + ')' : 'none') + (pipShiftW.lengthSq() > 0 ? '; the print was moved over for the camera picture' : ''));
     L.push('model shadow: option ' + (prefs.shadow ? 'on' : 'off') + ', state ' + (R.modelState || 'not asked') + (R.shadowTotal ? ', ' + R.shadowTotal + ' triangles drawn' : ''));
@@ -3854,7 +3919,7 @@
     const pr = renderer.getPixelRatio();
     renderer.setPixelRatio(1); renderer.setSize(w, h, false);
     setAspect(w, h);
-    if (lineMat) { lineMat.resolution.set(w, h); lineMatPartial.resolution.set(w, h); lineMatGhost.resolution.set(w, h); }
+    for (const m of fatMats()) m.resolution.set(w, h);
     try { return fn(); } finally { renderer.setPixelRatio(pr); resize(); }
   }
   async function withRenderSizeAsync(w, h, fn) {
@@ -3862,7 +3927,7 @@
     const apply = () => {
       renderer.setPixelRatio(1); renderer.setSize(w, h, false);
       setAspect(w, h);
-      if (lineMat) { lineMat.resolution.set(w, h); lineMatPartial.resolution.set(w, h); lineMatGhost.resolution.set(w, h); }
+      for (const m of fatMats()) m.resolution.set(w, h);
     };
     apply(); X.applySize = apply;
     try { return await fn(); } finally { X.applySize = null; renderer.setPixelRatio(pr); resize(); }
@@ -4222,6 +4287,11 @@
                          _noShell(on) { if (on && !R.shellSave) { R.shellSave = R.shell; R.shell = { keep: new Uint8Array(R.segMove.length), before: new Uint32Array(R.segMove.length + 1), count: 0 }; }
                                         else if (!on && R.shellSave) { R.shell = R.shellSave; R.shellSave = null; }
                                         R.pastDirty = true; if (job) updateScene(true); },          // tests: a print with no shell lines in it
+                         _layers() { const cnt = (o) => (o ? (o.userData.thin ? o.geometry.drawRange.count / 2 : o.geometry.instanceCount) : 0);      // tests: All Layers and its Opacity
+                                     return { all: !prefs.layerOnly, opacity: layersOpacity(), done: job ? R.extPrefix[curMove] : 0,
+                                              main: { visible: R.main.visible, count: cnt(R.main), glass: !!R.main.material.transparent, alpha: R.main.material.opacity, once: !!R.main.material.stencilWrite, order: R.main.renderOrder },
+                                              depth: { visible: R.mainDepth.visible, colour: R.mainDepth.material.colorWrite, order: R.mainDepth.renderOrder, same: R.mainDepth.geometry === R.main.geometry },
+                                              layer: R.layerObj ? { visible: R.layerObj.visible, count: cnt(R.layerObj), base: R.layerObj.userData.base, glass: !!R.layerObj.material.transparent } : null }; },
                          _shadow() { return { total: R.shadowTotal, clipZ: R.shadowClip, shown: R.shadowShown, built: !!R.shadow, alpha: R.shadowMat ? R.shadowMat.opacity : null, state: R.modelState, key: R.modelKey, tool: R.modelTool }; },
                          _cam() { const d = controls.target.clone().sub(camera.position); return { pos: camera.position.toArray(), posBed: camera.position.clone().sub(bedGroup.position).toArray(), dist: d.length(), dir: d.normalize().toArray(), up: new THREE.Vector3().setFromMatrixColumn(camera.matrix, 1).toArray(), pivot: controls._pivot().sub(bedGroup.position).toArray() }; },
                          _project(pt) { camera.updateMatrixWorld(); const v = new THREE.Vector3(pt[0], pt[1], pt[2]).add(bedGroup.position).project(camera); const r = canvas.getBoundingClientRect();

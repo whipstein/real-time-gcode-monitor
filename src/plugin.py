@@ -159,6 +159,16 @@ def note_save(text):
 
 DEFAULT_PREFS = {"speed": 10, "color": "feature", "travel": False, "layerOnly": False, "follow": False,
                  "motion": "auto", "lines": "fat", "timing": "aligned", "head": True, "gantry": True, "shade": "tube", "flags": {}, "pauseOnLeave": True, "pip": {}, "fixed": False, "printerCard": True, "shadow": False, "swapMouse": False, "drag": {}, "reverseWheel": False, "aa": "browser", "soften": False, "softenMode": "off", "dbgDir": "", "learn": True, "timeModel": {}, "pastLook": "ghost", "timeShow": "elapsed", "view": {}, "viewDefault": "iso", "camView": {}, "camViewBy": {}, "learnBackground": True, "viewBy": {}, "learnSkip": {}}
+# Settings of the tab with no default here: kept when the tab sends them and handed back only once kept, so a default never overwrites what the
+# tab holds (the ghost's opacity, say, which the tab reads over from an older setting when nothing is kept). Before, only the tab's own storage
+# held them, and OrcaSlicer may not keep that over a restart.
+EXTRA_PREFS = {"ghostOpacity": float, "layersOpacity": float, "boxClosed": dict}
+
+
+def _extra_pref_ok(key, value):
+    if EXTRA_PREFS[key] is float:
+        return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    return isinstance(value, EXTRA_PREFS[key])
 
 SETUP_HINT = {
     "title": "One-time setup for automatic loading",
@@ -5205,6 +5215,8 @@ class PlaybackPage(orca.pages.PagesPluginCapabilityBase):
                     out[key] = value
                 elif key == "speed" and isinstance(value, (int, float)) and not isinstance(value, bool):
                     out[key] = value
+                elif key in EXTRA_PREFS and _extra_pref_ok(key, value):
+                    out[key] = value
         return out
 
     def config_dict(self):
@@ -5595,6 +5607,7 @@ class PlaybackPage(orca.pages.PagesPluginCapabilityBase):
                 prefs = msg.get("prefs")
                 if isinstance(prefs, dict):
                     clean = {k: prefs[k] for k in DEFAULT_PREFS if k in prefs}
+                    clean.update({k: prefs[k] for k in EXTRA_PREFS if k in prefs and _extra_pref_ok(k, prefs[k])})
                     was = self.bg_on()
                     self.save_config_part("prefs", clean)
                     if self.bg_on() != was:

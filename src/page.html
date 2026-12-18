@@ -506,11 +506,17 @@ html.dragging, html.dragging * { user-select: none !important; -webkit-user-sele
           <option value="filament">Filament</option>
         </select>
         <button id="tTravel" title="Show travel moves of the current layer (T)">Travel</button>
-        <button id="tLayer" title="Show only the layer being printed (L)">Layer only</button>
-        <button id="tFollow" title="Keep the camera on the nozzle (F)">Follow</button>
-        <button id="tFixed" title="Keep the camera, the bed and the print still; only the nozzle moves, even on a bed-slinger (X)">Fixed</button>
+        <button id="tLayer" title="All the layers printed so far are shown: click to show only the layer being printed (L)" aria-pressed="true">All Layers</button>
+        <div class="vslide" id="layersFadeL" title="Opacity of the layers under the one being printed, with All Layers on: 1.00 is solid, 0.00 is not there at all (the layer being printed stays solid). Drag the slider, or click the number and type one"><span class="vsrow">Opacity
+          <input type="text" id="layersFadeV" value="1.00" inputmode="decimal" maxlength="6" spellcheck="false" autocomplete="off" aria-label="Opacity of the layers below, typed: from 0 (not there) to 1 (solid); Enter to set it"></span>
+          <input type="range" id="layersFade" min="0" max="1" step="0.01" value="1" aria-label="Opacity of the layers under the one being printed: 1 is solid, 0 is not there at all"></div>
+        <select id="camMode" aria-label="Camera mode" title="How the camera moves with the print">
+          <option value="free" title="The camera stays where you put it, and the printer's own motion shows">Free</option>
+          <option value="follow" title="Keep the camera on the nozzle (F)">Follow</option>
+          <option value="fixed" title="Keep the camera, the bed and the print still; only the nozzle moves, even on a bed-slinger (X)">Fixed</option>
+        </select>
         <button id="vGhost" title="Show or hide the ghost of the model" aria-pressed="false">Ghost</button>
-        <div class="vslide" id="ghostFadeL" title="Opacity of the ghost of the model, and of the ghosted lines with it (the supports still to come, and the layers already printed under &ldquo;Layer only&rdquo;): 1.00 is solid, 0.00 is not there at all. Drag the slider, or click the number and type one"><span class="vsrow">Opacity
+        <div class="vslide" id="ghostFadeL" title="Opacity of the ghost of the model, and of the ghosted lines with it (the supports still to come, and the layers already printed with All Layers off): 1.00 is solid, 0.00 is not there at all. Drag the slider, or click the number and type one"><span class="vsrow">Opacity
           <input type="text" id="ghostFadeV" value="0.22" inputmode="decimal" maxlength="6" spellcheck="false" autocomplete="off" aria-label="Opacity of the ghost, typed: from 0 (not there) to 1 (solid); Enter to set it"></span>
           <input type="range" id="ghostFade" min="0" max="1" step="0.01" value="0.22" aria-label="Opacity of the ghost and the ghosted lines: 1 is solid, 0 is not there at all"></div>
         </div>
@@ -726,7 +732,7 @@ html.dragging, html.dragging * { user-select: none !important; -webkit-user-sele
         <select id="dragRight"><option value="none">None</option><option value="pan">Pan</option><option value="rotate">Rotate</option></select></label>
       <label class="check" title="The same preference OrcaSlicer has: reverses which way the mouse wheel zooms"><input type="checkbox" id="wheelRevChk"> Reverse direction of zoom with mouse wheel</label>
       <label class="check" title="A faint, smooth ghost of the model itself (read from OrcaSlicer, not rebuilt from the toolpaths) in the colour of the filament, so you can see what is still to come. The supports still to be printed are drawn with it, as faint lines"><input type="checkbox" id="shadowChk"> Show a shadow of the whole model</label>
-      <label title="With the shadow and &ldquo;Layer only&rdquo; both on: what the layers already printed look like. The shell they made (outer walls, top and bottom surfaces) and the supports under it, from the printed lines themselves, faded like a ghost or in the print's colours; or the model's own shape, as the shadow shows it above the layer (the supports printed so far are still drawn, as ghosted lines)">Layers already printed (Layer only)
+      <label title="With the shadow on and All Layers off: what the layers already printed look like. The shell they made (outer walls, top and bottom surfaces) and the supports under it, from the printed lines themselves, faded like a ghost or in the print's colours; or the model's own shape, as the shadow shows it above the layer (the supports printed so far are still drawn, as ghosted lines)">Layers already printed (All Layers off)
         <select id="pastSel"><option value="ghost">Ghosted lines</option><option value="colour">Lines in colour</option><option value="mesh">The model&rsquo;s shape</option></select></label>
       <label class="check" title="Shows the printer's status, nozzle and bed temperatures and fan speeds next to the layer details while Live is on"><input type="checkbox" id="prnChk"> Show the printer's status and temperatures (while Live is on)</label>
       <label class="check" title="Pauses when you click another tab or another window takes the focus"><input type="checkbox" id="pauseLeaveChk"> Pause when leaving the Playback tab</label>
