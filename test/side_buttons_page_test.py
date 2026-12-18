@@ -128,7 +128,7 @@ with sync_playwright() as p:
     assert s['lit'] and s['pressed'] == 'true' and s['chk'] and s['pref'], ('on: lit, the option in Options ticked, and kept', s)
     assert s['asks'] >= 1 and s['built'] and s['shown'], ('turning it on asks for the model and draws the ghost', s)
     # the Opacity slider: usable while the ghost is shown; 0.22 (the opacity the ghost always had) to begin with; 1 solid, 0 not there
-    fade = lambda: ev("()=>({ dis: document.getElementById('ghostFade').disabled, v: +document.getElementById('ghostFade').value, min: +document.getElementById('ghostFade').min, max: +document.getElementById('ghostFade').max, label: document.getElementById('ghostFadeV').textContent, name: document.getElementById('ghostFadeL').firstChild.textContent.trim(), alpha: PlaybackApp._shadow().alpha })")
+    fade = lambda: ev("()=>({ dis: document.getElementById('ghostFade').disabled, v: +document.getElementById('ghostFade').value, min: +document.getElementById('ghostFade').min, max: +document.getElementById('ghostFade').max, label: document.getElementById('ghostFadeV').value, tdis: document.getElementById('ghostFadeV').disabled, name: document.getElementById('ghostFadeL').firstChild.textContent.trim(), alpha: PlaybackApp._shadow().alpha })")
     f = fade(); assert not f['dis'] and f['v'] == 0.22 and f['label'] == '0.22' and abs(f['alpha'] - 0.22) < 1e-6, ('the slider at its default', f)
     assert f['name'] == 'Opacity' and f['min'] == 0 and f['max'] == 1, ('named Opacity, from 0 to 1', f)
     setv = lambda v: (ev("v=>{ const s = document.getElementById('ghostFade'); s.value = v; s.dispatchEvent(new Event('input')); }", v), settle())
@@ -140,6 +140,26 @@ with sync_playwright() as p:
     assert fade()['label'] == '1.00', 'a stored value out of range is kept inside it'
     ev("()=>PlaybackApp.setPrefs({ghostOpacity: undefined, ghostFade: 40})"); settle()
     f = fade(); assert f['label'] == '0.60' and abs(f['alpha'] - 0.6) < 1e-6, ('a setting from build 101 (40 % see-through) is read as an opacity of 0.6', f)
+    # the value can be typed in where it is shown: Enter sets it, Escape leaves it, 45% is 0.45, out of range is brought inside, not a number is undone
+    def typed(text, key='Enter'):
+        pg.click('#ghostFadeV'); pg.keyboard.type(text); pg.keyboard.press(key); settle()      # (a click selects what is there: typing replaces it)
+        return fade()
+    setv(0.3)
+    f = typed('0.5'); assert f['label'] == '0.50' and abs(f['alpha'] - 0.5) < 1e-6 and f['v'] == 0.5, ('typed 0.5: set, and the slider follows', f)
+    assert ev("()=>window.__got.filter(m => m.cmd === 'save_prefs').pop().prefs.ghostOpacity") == 0.5, 'a typed value is kept'
+    assert ev("()=>document.activeElement.id") != 'ghostFadeV', 'Enter leaves the box'
+    f = typed('45%'); assert f['label'] == '0.45' and abs(f['alpha'] - 0.45) < 1e-6, ('45% is 0.45', f)
+    f = typed('.8'); assert f['label'] == '0.80' and abs(f['alpha'] - 0.8) < 1e-6, ('.8', f)
+    f = typed('7'); assert f['label'] == '1.00' and abs(f['alpha'] - 1) < 1e-6, ('above 1: solid', f)
+    f = typed('-2'); assert f['label'] == '0.00' and abs(f['alpha']) < 1e-6, ('below 0: not there', f)
+    setv(0.6)
+    f = typed('abc'); assert f['label'] == '0.60' and abs(f['alpha'] - 0.6) < 1e-6, ('not a number: put back as it was', f)
+    f = typed('0.1', 'Escape'); assert f['label'] == '0.60' and abs(f['alpha'] - 0.6) < 1e-6, ('Escape: left as it was', f)
+    f = typed('0,35'); assert f['label'] == '0.35' and abs(f['alpha'] - 0.35) < 1e-6, ('a decimal comma', f)
+    follow = ev("()=>document.getElementById('tFollow').classList.contains('on')")
+    typed('f'); assert ev("()=>document.getElementById('tFollow').classList.contains('on')") == follow, 'typing in the box is not a shortcut (F: Follow)'
+    pg.click('#ghostFadeV'); pg.keyboard.type('9'); pg.click('#vTop'); settle()
+    assert fade()['label'] == '1.00', 'clicking away sets what was typed too'
     setv(0.45)
     print('the Opacity slider sets the opacity of the ghost: ok')
     assert 'shown' in s['title'], s['title']
@@ -147,6 +167,7 @@ with sync_playwright() as p:
     s = state()
     assert not s['lit'] and s['pressed'] == 'false' and not s['chk'] and not s['pref'] and not s['shown'], ('off again: hidden and unticked', s)
     assert ev("()=>document.getElementById('ghostFade').disabled") and ev("()=>document.getElementById('ghostFadeL').classList.contains('off')"), 'the ghost off: the slider greyed out'
+    assert ev("()=>document.getElementById('ghostFadeV').disabled"), 'and the typed value with it'
     ev("()=>{ const c = document.getElementById('shadowChk'); c.checked = true; c.onchange(); }"); settle()
     s = state(); assert s['lit'] and s['shown'], ('ticked in Options: the button lights and the ghost is back', s)
     ev("()=>{ const c = document.getElementById('shadowChk'); c.checked = false; c.onchange(); }"); settle()

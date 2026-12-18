@@ -1498,8 +1498,8 @@
       : (on ? 'The ghost of the model is shown: click to hide it' : 'The ghost of the model is hidden: click to show it')
         + ' (the same as \u201cShow a shadow of the whole model\u201d in Options)';
     const f = ghostOpacity(), sl = $('ghostFade');
-    sl.value = f; $('ghostFadeV').textContent = f.toFixed(2);
-    sl.disabled = !on || (!!none && !linesGhosted()); $('ghostFadeL').classList.toggle('off', sl.disabled);   // it fades the ghosted lines too, model or not
+    sl.value = f; if (document.activeElement !== $('ghostFadeV')) $('ghostFadeV').value = f.toFixed(2);   // (not while it is being typed in)
+    sl.disabled = !on || (!!none && !linesGhosted()); $('ghostFadeV').disabled = sl.disabled; $('ghostFadeL').classList.toggle('off', sl.disabled);   // it fades the ghosted lines too, model or not
     applyGhostFade();
   }
   function setShadow(on) {
@@ -1510,11 +1510,30 @@
   }
   $('shadowChk').onchange = () => setShadow($('shadowChk').checked);
   $('vGhost').onclick = () => setShadow(!prefs.shadow);
-  $('ghostFade').oninput = () => {
-    prefs.ghostOpacity = +$('ghostFade').value; delete prefs.ghostFade; $('ghostFadeV').textContent = ghostOpacity().toFixed(2);
-    applyGhostFade(120);
+  function setGhostOpacity(v, wait) {
+    prefs.ghostOpacity = v; delete prefs.ghostFade;
+    const o = ghostOpacity(); $('ghostFade').value = o; $('ghostFadeV').value = o.toFixed(2);
+    applyGhostFade(wait);
     savePrefs();
+  }
+  $('ghostFade').oninput = () => setGhostOpacity(+$('ghostFade').value, 120);
+  /* The value beside "Opacity" can be typed in: Enter (or clicking away) sets it, Escape leaves it as it was. 0 to 1, as the slider; "45%" is
+     taken as 0.45, and a number out of range is brought inside it. Anything that is not a number puts the value back. */
+  const fadeTyped = $('ghostFadeV');
+  fadeTyped.onfocus = () => fadeTyped.select();
+  function commitTyped() {                               // (said here, not left to the browser's change event: a value the page set meanwhile hides it)
+    const t = fadeTyped.value.trim().replace(',', '.');
+    if (t === ghostOpacity().toFixed(2)) return;
+    let v = parseFloat(t);
+    if (/%$/.test(t)) v /= 100;
+    if (!isFinite(v)) { fadeTyped.value = ghostOpacity().toFixed(2); return; }
+    setGhostOpacity(v, 0);
+  }
+  fadeTyped.onkeydown = (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); commitTyped(); fadeTyped.blur(); }
+    else if (e.key === 'Escape') { fadeTyped.value = ghostOpacity().toFixed(2); fadeTyped.blur(); }
   };
+  fadeTyped.onblur = commitTyped;
   /* The boxes of buttons at the right of the view fold away with a click on their heading, and open again the same way; remembered */
   const BOX_NAMES = { gCamera: 'Camera', gMouse: 'Mouse', gModel: 'Model' };
   function syncBoxes() {

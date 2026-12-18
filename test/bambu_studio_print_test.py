@@ -4,11 +4,12 @@ LAN send), written by an X1-class printer only some seconds after the print has 
 inside it (/data/Metadata/plate_1.gcode). Also: a saved slice that only shares the layer count is not taken for it, background learning reads
 the printer's copy for a print recorded while the tab was closed, and the report says what happened. No browser needed. Run after
 `python3 build.py` (PLAYBACK_DIST=orca_playback_local.py tests the local build)."""
-import sys, os, json, types, time, queue, importlib.util, tempfile, shutil, zipfile, io
+import sys, os, json, types, time, queue, importlib.util, tempfile, shutil, zipfile, io, threading
 here = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(here, 'mock')); sys.path.insert(0, here)
 import orca
 from mqtt_stub import wait_for
+from hub_reader import free_port
 
 DIST = os.environ.get('PLAYBACK_DIST', 'orca_playback.py')
 work = tempfile.mkdtemp(prefix='orca_bambustudio_')
@@ -18,6 +19,7 @@ shutil.copy(os.path.join(here, '..', 'dist', DIST), plugdir)
 spec = importlib.util.spec_from_file_location('bs_' + DIST[:-3], os.path.join(plugdir, DIST))
 mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
 orca._registered[:] = []; orca._pkg().register_capabilities()
+mod._CAMERA_HUB['hub'] = mod.CameraHub(ports=(free_port(),))      # its own local server: OrcaSlicer, if it is running, holds the plugin's ports
 PageCls, CapCls = orca._registered[:2]
 page, cap = PageCls(), CapCls()
 posts = queue.Queue(); orca.pages.PagesPluginCapabilityBase.sender = lambda s: posts.put(json.loads(s))
@@ -85,10 +87,21 @@ def drain():
     while not posts.empty(): posts.get()
 
 
+def picks_done():
+    """A pick answers first and then sends the G-code it found, which takes a moment (it waits for the file to settle). Wait for that, so
+    that the next step's reset() does not take the file away underneath it (its error then came in as the next pick's answer)."""
+    for t in threading.enumerate():
+        if t.name == 'playback-pick' and t is not threading.current_thread():
+            t.join(15)
+            assert not t.is_alive(), 'a pick still running after 15 s'
+
+
 def pick(job, file, total, **kw):
-    drain()
+    picks_done(); drain()
     page.on_message(dict({'cmd': 'live_pick', 'job': job, 'file': file, 'state': 'running', 'total': total, 'have': ''}, **kw))
-    return wait_for(posts, lambda m: m.get('cmd') == 'live_pick_result' and not m.get('searching'))
+    res = wait_for(posts, lambda m: m.get('cmd') == 'live_pick_result' and not m.get('searching'))
+    picks_done()
+    return res
 
 
 def capture(name, text):
@@ -100,6 +113,7 @@ def capture(name, text):
 
 
 def reset():
+    picks_done()
     shutil.rmtree(mod.CAPTURE_DIR, ignore_errors=True); os.makedirs(mod.CAPTURE_DIR)
     mod._FETCH_FAILED.clear(); mod._FETCH_SEEN.clear(); mod._SENT_EVENTS.clear(); mod._IMPORT_LOG.clear()
     server['files'].clear(); server['list_ok'] = True; Printer.opened.clear()

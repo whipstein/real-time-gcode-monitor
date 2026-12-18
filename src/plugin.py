@@ -3163,12 +3163,39 @@ class CameraHub:
 
 
 _CAMERA_HUB = {"hub": None}
+# A Reload in OrcaSlicer's Plugins list loads a fresh copy of this file into the same process. The server of the copy before held its port
+# for good (it was never closed), so after ten reloads every port was taken and the tab had no local server at all. The plugin's server is
+# now closed when the plugin unloads, and, should OrcaSlicer not say so, a new copy closes the one the copy before it left open: it is kept
+# where every copy of this plugin (this variant only) can find it.
+_HUB_SLOT = "_playback_hub" + re.sub(r"\W", "_", VARIANT)
 
 
 def camera_hub():
     if _CAMERA_HUB["hub"] is None:
+        old = getattr(sys, _HUB_SLOT, None)
+        if old is not None:
+            try:
+                old.stop()                                 # an older copy's server, still holding a port
+            except Exception:
+                pass
         _CAMERA_HUB["hub"] = CameraHub()
+        try:
+            setattr(sys, _HUB_SLOT, _CAMERA_HUB["hub"])
+        except Exception:
+            pass
     return _CAMERA_HUB["hub"]
+
+
+def stop_camera_hub():
+    """The plugin unloads: its server closes and frees its port."""
+    hub, _CAMERA_HUB["hub"] = _CAMERA_HUB["hub"], None
+    if hub is not None:
+        hub.stop()
+        if getattr(sys, _HUB_SLOT, None) is hub:
+            try:
+                delattr(sys, _HUB_SLOT)
+            except Exception:
+                pass
 
 
 class CameraFeed(threading.Thread):
@@ -5151,6 +5178,7 @@ class PlaybackPage(orca.pages.PagesPluginCapabilityBase):
         self.live_stop()
         self.camera_stop()
         self.tab_state(True, "unloaded")
+        stop_camera_hub()
         if _PAGE is self:
             _PAGE = None
 

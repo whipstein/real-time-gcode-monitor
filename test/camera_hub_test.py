@@ -112,4 +112,40 @@ hub.share_data(b'y'); assert len(hub.files) == 1, ('an expired one is let go at 
 assert hub.files_served == 1
 hub.stop()
 print('G-code from memory: read once, every byte, forgotten when read, unshared or expired: ok')
+
+# ---- the plugin reloaded (OrcaSlicer's Plugins > Reload loads a fresh copy into the same process) and unloaded: the port is let go.
+# Before build 105 each copy's server kept its port: after ten reloads none was left, and the tab had no local server.
+import orca as orca_mod
+ports = (free_port(), free_port())
+
+
+def load_copy(tag):
+    sp = importlib.util.spec_from_file_location(tag + DIST[:-3], os.path.join(plugdir, DIST))
+    m = importlib.util.module_from_spec(sp); sp.loader.exec_module(m)
+    m.CameraHub.__init__.__defaults__ = (ports,)          # (the test's free ports in place of the plugin's own)
+    return m
+
+
+def can_bind(port):
+    s = socket.socket()
+    try:
+        s.bind(('127.0.0.1', port)); return True
+    except OSError:
+        return False
+    finally:
+        s.close()
+
+
+first = load_copy('r1_'); h1 = first.camera_hub(); assert h1.url() and h1.port == ports[0], (h1.port, h1.error)
+again = load_copy('r2_'); h2 = again.camera_hub(); assert h2.url(), h2.error
+assert h2.port == ports[0], ('a reload takes the same port: the copy before it let it go', h2.port, ports)
+assert h1.srv is None, 'the old copy\'s server is closed'
+assert first.camera_hub() is h1, '(each copy keeps its own)'
+orca_mod._registered[:] = []; orca_mod._pkg().register_capabilities()
+page = orca_mod._registered[0](); page.post_message = lambda *a: None
+page.on_unload()
+assert h2.srv is None and again._CAMERA_HUB['hub'] is None and can_bind(ports[0]), 'unloaded: the server is closed and its port free'
+h3 = again.camera_hub(); assert h3 is not h2 and h3.url() and h3.port == ports[0], 'used again after: a new server, on the same port'
+h3.stop()
+print('a reload or an unload lets the port go: ok')
 print('camera hub: all ok')

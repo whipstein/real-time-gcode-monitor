@@ -15,6 +15,7 @@ pdir = os.path.join(work, 'orca_plugins', 'playback'); os.makedirs(pdir)
 shutil.copy(os.path.join(here, '..', 'dist', DIST), pdir)
 spec = importlib.util.spec_from_file_location('orca_playback', os.path.join(pdir, DIST))
 mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+mod._CAMERA_HUB['hub'] = mod.CameraHub(ports=(free_port(),))      # its own local server: OrcaSlicer, if it is running, may hold the plugin's ports
 orca._registered[:] = []
 orca._pkg().register_capabilities()
 PageCls, CapCls = orca._registered[:2]

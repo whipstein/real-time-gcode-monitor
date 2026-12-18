@@ -165,8 +165,13 @@ label.inline { display: inline-flex; align-items: center; gap: 5px; color: var(-
 #viewbtns .vgrp.closed .vchev { transform: rotate(-45deg); }
 #viewbtns .vcols { display: grid; grid-template-columns: 1fr 1fr; gap: 3px; }
 #viewbtns .vslide { display: flex; flex-direction: column; gap: 1px; padding: 2px 2px 0; font-size: 10px; color: var(--muted); }
-#viewbtns .vslide span { color: var(--fg); font-family: var(--mono); }
-#viewbtns .vslide input { width: 100%; margin: 0; accent-color: var(--accent); }
+#viewbtns .vslide .vsrow { display: flex; align-items: center; justify-content: space-between; gap: 2px; }
+#viewbtns .vslide input[type=range] { width: 100%; margin: 0; accent-color: var(--accent); }
+/* the value, typed in place: it looks like plain text until pointed at or clicked */
+#viewbtns .vslide input[type=text] { width: 4.2em; margin: 0; padding: 0 2px; font: 10px var(--mono); color: var(--fg); text-align: right;
+                                     background: transparent; border: 1px solid transparent; border-radius: 3px; }
+#viewbtns .vslide input[type=text]:hover:not(:disabled) { border-color: var(--border); }
+#viewbtns .vslide input[type=text]:focus { border-color: var(--accent); background: var(--bg); outline: none; }
 #viewbtns .vslide.off { opacity: .45; }
 #viewbtns button { background: transparent; border: 1px solid transparent; justify-content: center; min-width: 0; padding: 3px 4px; font-size: 11px; }
 #viewbtns button.on { border-color: var(--accent); }
@@ -505,8 +510,9 @@ html.dragging, html.dragging * { user-select: none !important; -webkit-user-sele
         <button id="tFollow" title="Keep the camera on the nozzle (F)">Follow</button>
         <button id="tFixed" title="Keep the camera, the bed and the print still; only the nozzle moves, even on a bed-slinger (X)">Fixed</button>
         <button id="vGhost" title="Show or hide the ghost of the model" aria-pressed="false">Ghost</button>
-        <label class="vslide" id="ghostFadeL" title="Opacity of the ghost of the model, and of the ghosted lines with it (the supports still to come, and the layers already printed under &ldquo;Layer only&rdquo;): 1.00 is solid, 0.00 is not there at all">Opacity <span id="ghostFadeV">0.22</span>
-          <input type="range" id="ghostFade" min="0" max="1" step="0.01" value="0.22" aria-label="Opacity of the ghost and the ghosted lines: 1 is solid, 0 is not there at all"></label>
+        <div class="vslide" id="ghostFadeL" title="Opacity of the ghost of the model, and of the ghosted lines with it (the supports still to come, and the layers already printed under &ldquo;Layer only&rdquo;): 1.00 is solid, 0.00 is not there at all. Drag the slider, or click the number and type one"><span class="vsrow">Opacity
+          <input type="text" id="ghostFadeV" value="0.22" inputmode="decimal" maxlength="6" spellcheck="false" autocomplete="off" aria-label="Opacity of the ghost, typed: from 0 (not there) to 1 (solid); Enter to set it"></span>
+          <input type="range" id="ghostFade" min="0" max="1" step="0.01" value="0.22" aria-label="Opacity of the ghost and the ghosted lines: 1 is solid, 0 is not there at all"></div>
         </div>
       </div>
     </div>
