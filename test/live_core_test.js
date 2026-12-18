@@ -51,9 +51,13 @@ function printerAt(T) {
 }
 
 // the window we derive must contain the true time
+let held = 0;
 for (let T = 0.5; T < job.total; T += job.total / 400) {
   const r = C.liveWindow(job, printerAt(T));
   assert.ok(r.matches && r.win, 'window at ' + T);
+  if (r.setup) {                          // getting ready: the clock waits at the last place the printer is known to have reached
+    assert.ok(T < C.setupEnd(job) + 1e-6 && r.win.lo <= T + 1e-6 && r.win.hi === r.win.lo && r.rate === 0, 'held in setup at ' + T); held++; continue;
+  }
   assert.ok(T >= r.win.lo - 1e-6 && T <= r.win.hi + 1e-6, `T=${T.toFixed(2)} outside window ${r.win.lo.toFixed(2)}..${r.win.hi.toFixed(2)}`);
 }
 
@@ -67,6 +71,27 @@ assert.strictEqual(C.liveWindow(job, { state: 'idle', layer: 0, total: 0, percen
 assert.strictEqual(C.liveWindow(job, { state: 'failed', layer: 3, total: N, percent: 4 }).win, null);
 const heat = C.liveWindow(job, { state: 'prepare', layer: 0, total: N, percent: 0 });
 assert.ok(heat.win && heat.win.hi <= C.layerWindow(job, 1).lo + 1e-9, 'heating stays in the start block');
+
+// ---- the setup (everything before layer 1) takes as long as it takes: the clock waits for the printer, and does not run through it
+assert.ok(held > 0, 'some of the print is setup');
+{
+  const end = C.setupEnd(job);
+  assert.ok(end > 0 && Math.abs(end - C.layerWindow(job, 1).lo) < 1e-6, 'setup ends where layer 1 begins: ' + end);
+  const run = (t, st, secs) => { const trk = C.liveTracker(); for (let i = 0; i < secs; i++) { const s = Object.assign({ state: 'running', total: N, percent: 0, speed_pct: 100 }, st), r = C.liveWindow(job, s);
+    C.liveObserve(trk, job, s, r.win, 100 + i, 1, false); t = C.liveClock(trk, t, 1, 100 + i, r.win, r.rate); } return t; };
+  for (const stage of [2, 13, 14, 49, 54, 1, 8, 24, 22, 0, -1]) assert.strictEqual(run(0, { layer: 0, stage }, 600), 0, 'ten minutes of stage ' + stage + ' before layer 1: the clock has not moved');
+  // a new print while the clock is still at the end of the one before: the clock goes to the beginning of the setup, not to the end of it
+  assert.strictEqual(run(job.total, { layer: 0, stage: 13 }, 2), 0, 'from the end of the print before');
+  // "preparing": the printer still says the layer and percent of the print before
+  const prep = C.liveWindow(job, { state: 'prepare', layer: N, total: N, percent: 100, stage: 255 });
+  assert.deepStrictEqual([prep.win, prep.rate, prep.setup], [{ lo: 0, hi: 0 }, 0, true], 'the last print\'s layer and percent are not this print\'s');
+  // layer 1: running again
+  const one = C.liveWindow(job, { state: 'running', layer: 1, total: N, percent: 0, stage: 0 });
+  assert.ok(one.setup === false && one.rate === 1 && one.win.hi > one.win.lo, 'layer 1: the clock runs');
+  // in the print: cleaning the nozzle, heating, levelling hold the clock; printing and the filament changes the plan has do not
+  for (const stage of [14, 49, 1, 2, 8, 10]) assert.strictEqual(C.liveWindow(job, Object.assign({}, mst, { stage })).rate, 0, 'stage ' + stage + ' in the print: not printing, the clock waits');
+  for (const stage of [0, -1, 255, 4, 22, 24, undefined]) assert.strictEqual(C.liveWindow(job, Object.assign({}, mst, { stage })).rate, 1, 'stage ' + stage + ' in the print: the clock runs');
+}
 
 // a different file than the one printing: layer counts differ, so only the percent is trusted
 const wrong = C.liveWindow(job, Object.assign({}, mst, { total: N + 7 }));
@@ -101,6 +126,7 @@ function run(speed, label) {
     if (truth - lastReport >= 1) { lastReport = truth; pending.push({ at: truth + 0.5, st: printerAt(truth) }); }
     while (pending.length && pending[0].at <= truth) { st = pending.shift().st; r = C.liveWindow(job, st); }
     t = C.liveAdvance(t, dt, r.win, r.rate);
+    if (truth < C.setupEnd(job) + 2 * speed) { assert.ok(truth > C.setupEnd(job) || t === 0, 'the clock waits in the setup'); continue; }      // (from layer 1 on: in the setup the clock waits)
     maxAhead = Math.max(maxAhead, t - truth); maxBehind = Math.max(maxBehind, truth - t);
   }
   console.log(`${label}: printer at ${speed}× plan -> clock never ahead by more than ${maxAhead.toFixed(2)} s, never behind by more than ${maxBehind.toFixed(2)} s`);

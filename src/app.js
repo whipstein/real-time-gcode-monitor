@@ -1073,11 +1073,15 @@
     const startOffset = job.layers[0] && job.layers[0].start ? 1 : 0;
     const layerCount = job.layers.length - startOffset;
     const left = prefs.timeShow === 'remaining';              // the large timer: the time passed, or the time left
-    $('hTime').textContent = fmtTime(left ? Math.max(0, job.total - simT) : simT);
+    // while the printer gets ready the clock waits, and the time left is the printing's: what it will be when layer 1 begins
+    const setup = live.on && live.setup, timeLeft = Math.max(0, job.total - (setup ? Math.max(simT, C.setupEnd(job)) : simT));
+    $('hTime').textContent = fmtTime(left ? timeLeft : simT);
     $('hOf').textContent = left ? 'left of' : '/';
     $('hTotal').textContent = fmtTime(job.total);
     $('hRemainLbl').textContent = left ? 'Elapsed' : 'Remaining';        // (the row below shows the other one)
-    $('hRemain').textContent = fmtLong(left ? Math.max(0, simT) : Math.max(0, job.total - simT));
+    $('hRemain').textContent = fmtLong(left ? Math.max(0, simT) : timeLeft) + (setup && !left ? ' after setup' : '');
+    $('hRemain').title = $('hTimer').title = setup ? 'The printer is getting ready. How long that takes varies, so the clock waits: the time left is the printing itself, and it starts counting when layer 1 begins' : '';
+    if (!setup) $('hTimer').title = 'Click to switch between the time passed and the time left';
     if (layer && layer.start) $('hLayer').innerHTML = '<span class="of">start G-code</span>';
     else $('hLayer').innerHTML = '<b>' + (L + 1 - startOffset) + '</b><span class="of"> / ' + layerCount + '</span>';      // the layer big, the total beside it
     const lp = layer ? (simT - layer.t0) / Math.max(1e-6, layer.t1 - layer.t0) : 0;
@@ -2305,12 +2309,12 @@
     } finally { dbg.busy = false; }
   }
   function liveRecompute() {
-    live.win = null; live.rate = 0;
+    live.win = null; live.rate = 0; live.setup = false;
     let observed = false;
     liveModeCheck();
     if (job && live.st && live.st.state !== 'unknown') {
       const r = C.liveWindow(job, live.st);
-      live.win = r.win; live.rate = r.rate; live.matches = r.matches;
+      live.win = r.win; live.rate = r.rate; live.matches = r.matches; live.setup = !!r.setup;
       if (live.coasted && live.win) { live.coasted = false; live.coastRate = 0; live.coastedS = 0; simT = Math.min(live.win.hi, Math.max(live.win.lo, simT)); updateScene(true); }       // the first report after the clock was moved on: the printer is in this window, not past it
       // learn from the report, once: where the printer is, how fast it really goes, whether its line number can be trusted. Only stretches in
       // which it printed normally teach anything, and another file starts from nothing (another speed mode is dealt with by the tracker)
@@ -2334,7 +2338,7 @@
     if (!liveFresh()) return { text: 'Live · no data from the printer', cls: 'bad' };
     const where = (st.layer >= 1 ? 'layer ' + st.layer + (st.total > 0 ? ' / ' + st.total : '') : '') +
                   (st.percent >= 0 ? (st.layer >= 1 ? ' · ' : '') + st.percent + '%' : '');
-    const word = { running: where, paused: 'paused' + (where ? ' · ' + where : ''), prepare: 'preparing', finished: 'print finished',
+    const word = { running: live.setup ? 'setting up' + (st.stage_text ? ' (' + st.stage_text + ')' : '') : where, paused: 'paused' + (where ? ' · ' + where : ''), prepare: 'preparing', finished: 'print finished',
                    idle: 'printer idle', failed: 'print stopped', unknown: 'waiting for status' }[st.state] || '';
     let text = 'Live' + (word ? ' · ' + word : ''), cls = '';
     if (dbg.on) text += ' · REC';
@@ -2502,7 +2506,7 @@
   function liveSet(on) {
     if (on === live.on) return;
     if (on && !job) { toast('Load the G-code that is printing first (Latest slice).', true); return; }
-    live.on = on; live.link = on ? 'connecting' : 'off'; live.st = null; live.win = null; live.coasted = false; live.coastRate = 0; live.coastedS = 0; live.at = performance.now();
+    live.on = on; live.link = on ? 'connecting' : 'off'; live.st = null; live.win = null; live.setup = false; live.coasted = false; live.coastRate = 0; live.coastedS = 0; live.at = performance.now();
     live.pickKey = ''; live.noMatch = null; live.misfit = null; live.searching = null; live.repickWant = false; live.repickN = 0; live.retryAt = 0; live.retryN = 0;
     if (live.blank) liveBlank(null);
     if (dbg.on) dbgWrite({ k: 'live', t: dbgT(), on: on });

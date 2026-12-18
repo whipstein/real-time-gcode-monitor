@@ -47,7 +47,7 @@ with sync_playwright() as p:
     # ---- the widest the details get
     ev("""()=>{ const set = (id, t) => { document.getElementById(id).textContent = t; };
         set('hTime', '12:34:56'); set('hOf', 'left of'); set('hTotal', '12:34:56'); set('hFeat', 'Support interface'); set('hSpeed', '300 mm/s'); set('hSpeedSet', 'of 300 set');
-        set('hFlow', '21.5 mm\\u00b3/s'); set('hBead', '0.62 \\u00d7 0.20 mm'); set('hAcc', '20000 mm/s\\u00b2'); set('hZ', '125.20 mm \\u00b7 h 0.28'); set('hRemain', '12h 34m 56s'); }""")
+        set('hFlow', '21.5 mm\\u00b3/s'); set('hBead', '0.62 \\u00d7 0.20 mm'); set('hAcc', '20000 mm/s\\u00b2'); set('hZ', '125.20 mm \\u00b7 h 0.28'); set('hRemain', '12h 34m 56s after setup'); }""")
     f = fits(); assert box()['w'] == 260 and not f['bad'] and f['scroll'] <= 0, ('the widest details fit without the box growing', box(), f)
     print('the widest details: they fit, the box keeps its width: ok')
 

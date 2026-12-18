@@ -2226,14 +2226,22 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
   }
 
   /* st: { state, layer, total, percent } as the plugin reports it (state is one of
-     running, paused, prepare, finished, idle, failed). Returns { win, rate, matches }:
+     running, paused, prepare, finished, idle, failed). Returns { win, rate, matches, setup }:
      win is the stretch of playback time to stay in (null = hold where we are), rate is 1 while the
-     printer is printing and 0 while it is paused, matches says the file has the printer's layer count. */
+     printer is printing and 0 while it waits, matches says the file has the printer's layer count, setup that it is getting ready.
+     Setup is everything before layer 1: heating, cleaning the nozzle, loading filament, levelling. How long it takes is anyone's guess (an X2D
+     heated its chamber for 26 s before one print and 311 s before another), so the clock does not run through it: it waits at the last place
+     the printer is known to have reached, and the time left is that of the printing (setupEnd), until layer 1 begins. */
+  const PRINT_STAGES = [-1, 0, 255, 4, 22, 24];          // printing, or in a filament change (which the plan has): in any other stage the printer is doing something the plan knows nothing of
+  const liveWaits = (st) => typeof st.stage === 'number' && !PRINT_STAGES.includes(st.stage);
+  function setupEnd(job) { return Math.max(0, Math.min(job.total, layerWindow(job, 0).hi)); }
   function liveWindow(job, st) {
     const layers = layerCount(job);
     const matches = !(st.total > 0) || st.total === layers;
     if (st.state === 'finished') return { win: { lo: job.total, hi: job.total }, rate: 0, matches: matches };
     if (st.state !== 'running' && st.state !== 'paused' && st.state !== 'prepare') return { win: null, rate: 0, matches: matches };
+    if (st.state === 'prepare') { const lo = layerWindow(job, 0).lo; return { win: { lo: lo, hi: lo }, rate: 0, matches: matches, setup: true }; }      // (its layer and percent are still the last print's)
+    const setup = matches && st.layer === 0;
     const lw = matches && st.layer >= 0 ? layerWindow(job, st.layer) : null;
     const pw = st.percent >= 0 ? percentWindow(job, st.percent) : null;
     let win = lw || pw;
@@ -2257,7 +2265,8 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
         if (lo <= hi && c.t1 > c.t0) { win = { lo: lo, hi: hi }; break; }
       }
     }
-    return { win: win, rate: st.state === 'paused' ? 0 : liveSpeed(st, job), matches: matches };
+    if (setup && win) return { win: { lo: win.lo, hi: win.lo }, rate: 0, matches: matches, setup: true };
+    return { win: win, rate: st.state === 'paused' || liveWaits(st) ? 0 : liveSpeed(st, job), matches: matches, setup: false };
   }
 
   /* How fast the printer runs against the speed its slicer times were made for. The printer reports its speed mode (spd_lvl: Silent,
@@ -3265,7 +3274,7 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
   const api = { TM_CATS, TM_NAMES, TM_D, TM_D_OLD, TM_FIXED, TM_L1_A, TM_L1_B, tmUpgrade, tmUpgradeStore, TM_MIN_N, tmPrep, tmPos, tmSpan, tmSpanPlan, tmPrior, tmLevel, tmFactor, tmKey, tmStore, tmEntry, tmSolve, tmTheta, tmModelFor, tmTransfer, TM_LEVEL_F, tmFold, applyLearned, keepPlace, tmFresh, tmDiag, tmChangeCandidates, tmWhichChange, tmPickChange,
                 CHANGE_PHASES, changeAt, parseGcode, planJob, computeBeads, applyTiming, moveAt, stateIn, FEATURES, featureId, parseDuration,
                 FL_EXTRUDE, FL_TRAVEL, FL_EONLY, FL_DWELL, FL_ARC, FL_STOP, FL_SKIP, FLAG_INFO, flagLabel,
-                SUPPORT_FEATURES, featureSegments, layerCount, layerWindow, percentWindow, printEnd, liveWindow, liveAdvance, liveNotices, liveSpeed, liveTracker, liveObserve, liveRebase, liveClock, liveCoast, lineTime, trackInfo, clockAt, replayError, liveErrors, fnvHash, jobFingerprint, liveAlarm, REC_FIELDS, recReports, replayRecording, learnFromRecording, bedSlides, CAM_VIEW, CAM_REF_Y, camViewCfg, camViewApplies, camViewPose, camViewFov, shellSegments, frameSegments, SHELL_FEATURES, shellBounds, shellClusters, targetAlternatives, featureStats, meshCorners, navMode, dragMap, wheelZoomFactor, DRAG_DEFAULTS };
+                SUPPORT_FEATURES, featureSegments, layerCount, layerWindow, percentWindow, printEnd, setupEnd, liveWindow, liveAdvance, liveNotices, liveSpeed, liveTracker, liveObserve, liveRebase, liveClock, liveCoast, lineTime, trackInfo, clockAt, replayError, liveErrors, fnvHash, jobFingerprint, liveAlarm, REC_FIELDS, recReports, replayRecording, learnFromRecording, bedSlides, CAM_VIEW, CAM_REF_Y, camViewCfg, camViewApplies, camViewPose, camViewFov, shellSegments, frameSegments, SHELL_FEATURES, shellBounds, shellClusters, targetAlternatives, featureStats, meshCorners, navMode, dragMap, wheelZoomFactor, DRAG_DEFAULTS };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.PlaybackCore = api;
 })(typeof self !== 'undefined' ? self : this);
@@ -4345,11 +4354,15 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
     const startOffset = job.layers[0] && job.layers[0].start ? 1 : 0;
     const layerCount = job.layers.length - startOffset;
     const left = prefs.timeShow === 'remaining';              // the large timer: the time passed, or the time left
-    $('hTime').textContent = fmtTime(left ? Math.max(0, job.total - simT) : simT);
+    // while the printer gets ready the clock waits, and the time left is the printing's: what it will be when layer 1 begins
+    const setup = live.on && live.setup, timeLeft = Math.max(0, job.total - (setup ? Math.max(simT, C.setupEnd(job)) : simT));
+    $('hTime').textContent = fmtTime(left ? timeLeft : simT);
     $('hOf').textContent = left ? 'left of' : '/';
     $('hTotal').textContent = fmtTime(job.total);
     $('hRemainLbl').textContent = left ? 'Elapsed' : 'Remaining';        // (the row below shows the other one)
-    $('hRemain').textContent = fmtLong(left ? Math.max(0, simT) : Math.max(0, job.total - simT));
+    $('hRemain').textContent = fmtLong(left ? Math.max(0, simT) : timeLeft) + (setup && !left ? ' after setup' : '');
+    $('hRemain').title = $('hTimer').title = setup ? 'The printer is getting ready. How long that takes varies, so the clock waits: the time left is the printing itself, and it starts counting when layer 1 begins' : '';
+    if (!setup) $('hTimer').title = 'Click to switch between the time passed and the time left';
     if (layer && layer.start) $('hLayer').innerHTML = '<span class="of">start G-code</span>';
     else $('hLayer').innerHTML = '<b>' + (L + 1 - startOffset) + '</b><span class="of"> / ' + layerCount + '</span>';      // the layer big, the total beside it
     const lp = layer ? (simT - layer.t0) / Math.max(1e-6, layer.t1 - layer.t0) : 0;
@@ -5577,12 +5590,12 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
     } finally { dbg.busy = false; }
   }
   function liveRecompute() {
-    live.win = null; live.rate = 0;
+    live.win = null; live.rate = 0; live.setup = false;
     let observed = false;
     liveModeCheck();
     if (job && live.st && live.st.state !== 'unknown') {
       const r = C.liveWindow(job, live.st);
-      live.win = r.win; live.rate = r.rate; live.matches = r.matches;
+      live.win = r.win; live.rate = r.rate; live.matches = r.matches; live.setup = !!r.setup;
       if (live.coasted && live.win) { live.coasted = false; live.coastRate = 0; live.coastedS = 0; simT = Math.min(live.win.hi, Math.max(live.win.lo, simT)); updateScene(true); }       // the first report after the clock was moved on: the printer is in this window, not past it
       // learn from the report, once: where the printer is, how fast it really goes, whether its line number can be trusted. Only stretches in
       // which it printed normally teach anything, and another file starts from nothing (another speed mode is dealt with by the tracker)
@@ -5606,7 +5619,7 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
     if (!liveFresh()) return { text: 'Live · no data from the printer', cls: 'bad' };
     const where = (st.layer >= 1 ? 'layer ' + st.layer + (st.total > 0 ? ' / ' + st.total : '') : '') +
                   (st.percent >= 0 ? (st.layer >= 1 ? ' · ' : '') + st.percent + '%' : '');
-    const word = { running: where, paused: 'paused' + (where ? ' · ' + where : ''), prepare: 'preparing', finished: 'print finished',
+    const word = { running: live.setup ? 'setting up' + (st.stage_text ? ' (' + st.stage_text + ')' : '') : where, paused: 'paused' + (where ? ' · ' + where : ''), prepare: 'preparing', finished: 'print finished',
                    idle: 'printer idle', failed: 'print stopped', unknown: 'waiting for status' }[st.state] || '';
     let text = 'Live' + (word ? ' · ' + word : ''), cls = '';
     if (dbg.on) text += ' · REC';
@@ -5774,7 +5787,7 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
   function liveSet(on) {
     if (on === live.on) return;
     if (on && !job) { toast('Load the G-code that is printing first (Latest slice).', true); return; }
-    live.on = on; live.link = on ? 'connecting' : 'off'; live.st = null; live.win = null; live.coasted = false; live.coastRate = 0; live.coastedS = 0; live.at = performance.now();
+    live.on = on; live.link = on ? 'connecting' : 'off'; live.st = null; live.win = null; live.setup = false; live.coasted = false; live.coastRate = 0; live.coastedS = 0; live.at = performance.now();
     live.pickKey = ''; live.noMatch = null; live.misfit = null; live.searching = null; live.repickWant = false; live.repickN = 0; live.retryAt = 0; live.retryN = 0;
     if (live.blank) liveBlank(null);
     if (dbg.on) dbgWrite({ k: 'live', t: dbgT(), on: on });

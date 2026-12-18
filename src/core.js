@@ -1067,14 +1067,22 @@
   }
 
   /* st: { state, layer, total, percent } as the plugin reports it (state is one of
-     running, paused, prepare, finished, idle, failed). Returns { win, rate, matches }:
+     running, paused, prepare, finished, idle, failed). Returns { win, rate, matches, setup }:
      win is the stretch of playback time to stay in (null = hold where we are), rate is 1 while the
-     printer is printing and 0 while it is paused, matches says the file has the printer's layer count. */
+     printer is printing and 0 while it waits, matches says the file has the printer's layer count, setup that it is getting ready.
+     Setup is everything before layer 1: heating, cleaning the nozzle, loading filament, levelling. How long it takes is anyone's guess (an X2D
+     heated its chamber for 26 s before one print and 311 s before another), so the clock does not run through it: it waits at the last place
+     the printer is known to have reached, and the time left is that of the printing (setupEnd), until layer 1 begins. */
+  const PRINT_STAGES = [-1, 0, 255, 4, 22, 24];          // printing, or in a filament change (which the plan has): in any other stage the printer is doing something the plan knows nothing of
+  const liveWaits = (st) => typeof st.stage === 'number' && !PRINT_STAGES.includes(st.stage);
+  function setupEnd(job) { return Math.max(0, Math.min(job.total, layerWindow(job, 0).hi)); }
   function liveWindow(job, st) {
     const layers = layerCount(job);
     const matches = !(st.total > 0) || st.total === layers;
     if (st.state === 'finished') return { win: { lo: job.total, hi: job.total }, rate: 0, matches: matches };
     if (st.state !== 'running' && st.state !== 'paused' && st.state !== 'prepare') return { win: null, rate: 0, matches: matches };
+    if (st.state === 'prepare') { const lo = layerWindow(job, 0).lo; return { win: { lo: lo, hi: lo }, rate: 0, matches: matches, setup: true }; }      // (its layer and percent are still the last print's)
+    const setup = matches && st.layer === 0;
     const lw = matches && st.layer >= 0 ? layerWindow(job, st.layer) : null;
     const pw = st.percent >= 0 ? percentWindow(job, st.percent) : null;
     let win = lw || pw;
@@ -1098,7 +1106,8 @@
         if (lo <= hi && c.t1 > c.t0) { win = { lo: lo, hi: hi }; break; }
       }
     }
-    return { win: win, rate: st.state === 'paused' ? 0 : liveSpeed(st, job), matches: matches };
+    if (setup && win) return { win: { lo: win.lo, hi: win.lo }, rate: 0, matches: matches, setup: true };
+    return { win: win, rate: st.state === 'paused' || liveWaits(st) ? 0 : liveSpeed(st, job), matches: matches, setup: false };
   }
 
   /* How fast the printer runs against the speed its slicer times were made for. The printer reports its speed mode (spd_lvl: Silent,
@@ -2106,7 +2115,7 @@
   const api = { TM_CATS, TM_NAMES, TM_D, TM_D_OLD, TM_FIXED, TM_L1_A, TM_L1_B, tmUpgrade, tmUpgradeStore, TM_MIN_N, tmPrep, tmPos, tmSpan, tmSpanPlan, tmPrior, tmLevel, tmFactor, tmKey, tmStore, tmEntry, tmSolve, tmTheta, tmModelFor, tmTransfer, TM_LEVEL_F, tmFold, applyLearned, keepPlace, tmFresh, tmDiag, tmChangeCandidates, tmWhichChange, tmPickChange,
                 CHANGE_PHASES, changeAt, parseGcode, planJob, computeBeads, applyTiming, moveAt, stateIn, FEATURES, featureId, parseDuration,
                 FL_EXTRUDE, FL_TRAVEL, FL_EONLY, FL_DWELL, FL_ARC, FL_STOP, FL_SKIP, FLAG_INFO, flagLabel,
-                SUPPORT_FEATURES, featureSegments, layerCount, layerWindow, percentWindow, printEnd, liveWindow, liveAdvance, liveNotices, liveSpeed, liveTracker, liveObserve, liveRebase, liveClock, liveCoast, lineTime, trackInfo, clockAt, replayError, liveErrors, fnvHash, jobFingerprint, liveAlarm, REC_FIELDS, recReports, replayRecording, learnFromRecording, bedSlides, CAM_VIEW, CAM_REF_Y, camViewCfg, camViewApplies, camViewPose, camViewFov, shellSegments, frameSegments, SHELL_FEATURES, shellBounds, shellClusters, targetAlternatives, featureStats, meshCorners, navMode, dragMap, wheelZoomFactor, DRAG_DEFAULTS };
+                SUPPORT_FEATURES, featureSegments, layerCount, layerWindow, percentWindow, printEnd, setupEnd, liveWindow, liveAdvance, liveNotices, liveSpeed, liveTracker, liveObserve, liveRebase, liveClock, liveCoast, lineTime, trackInfo, clockAt, replayError, liveErrors, fnvHash, jobFingerprint, liveAlarm, REC_FIELDS, recReports, replayRecording, learnFromRecording, bedSlides, CAM_VIEW, CAM_REF_Y, camViewCfg, camViewApplies, camViewPose, camViewFov, shellSegments, frameSegments, SHELL_FEATURES, shellBounds, shellClusters, targetAlternatives, featureStats, meshCorners, navMode, dragMap, wheelZoomFactor, DRAG_DEFAULTS };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.PlaybackCore = api;
 })(typeof self !== 'undefined' ? self : this);

@@ -88,7 +88,7 @@ function watch(text, mdl, seed, opt) {
   const trk = C.liveTracker();
   const errs = [], errT = [], lat = 0.4, dt = 0.1, idle = 12;
   let w = 0, nextRep = 0, win = null, rate = 0, simT = 0, st = null;
-  const start = idle;
+  const start = idle, so = truth.layers[0].start ? 1 : 0, printing = so ? truth.layers[so].t0 + 2 : 0;      // (measured from layer 1 on: in the setup before it the clock waits for the printer)
   while (w < start + truth.total + 40 && w < 40000) {
     w += dt;
     const T = w - start;                       // the printer's own seconds into the print
@@ -102,7 +102,7 @@ function watch(text, mdl, seed, opt) {
     }
     if (win && st && st.state === 'running') {
       simT = C.liveClock(trk, simT, dt, w, win, rate * trk.k);
-      if (T > 30 && T < truth.total - 5) { errs.push(realTime(truth, job, simT) - T); errT.push(T); }
+      if (T > Math.max(30, printing) && T < truth.total - 5) { errs.push(realTime(truth, job, simT) - T); errT.push(T); }
     }
   }
   const rms = Math.sqrt(errs.reduce((s, e) => s + e * e, 0) / Math.max(1, errs.length));

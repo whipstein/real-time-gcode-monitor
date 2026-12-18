@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+- Live: the clock waits while the printer gets ready (heating the bed or chamber, cleaning the nozzle, loading filament, levelling), instead of counting down through it on a guess of how long it takes. Until layer 1 begins, the time left is that of the printing itself ("after setup"), held still. The clock also waits when the printer stops for such a thing in the middle of a print
+- Live: a print that started while the replay was still at the end of the one before no longer begins several minutes in (the clock went to the end of the setup), and the last print's layer and percent, which the printer goes on reporting while it prepares, are no longer taken for the new print's
 - The **Follow** and **Fixed** buttons are one drop-down in the Model box: Free (the camera stays where you put it, as with both off before), Follow or Fixed. F and X still switch them
 - **Layer only** is now **All Layers**, the other way round: lit, every layer printed so far is shown (as before with Layer only off); out, only the layer being printed. An **Opacity** slider under it sets how solid the layers under the one being printed are, from 1.00 (solid, the default) to 0.00 (not there); the layer being printed stays solid. Greyed out while All Layers is off; the value can be typed in, as the ghost's can
 - Both Opacity values and the folded boxes are kept with the plugin's settings, not only in the web view's own storage, so they survive a restart of OrcaSlicer
