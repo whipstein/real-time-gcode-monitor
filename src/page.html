@@ -137,8 +137,9 @@ label.inline { display: inline-flex; align-items: center; gap: 5px; color: var(-
 #alarm .aIcon { width: 66px; height: 66px; border-radius: 50%; background: var(--bad); color: #fff; font: 800 46px/66px var(--sans, system-ui); margin: 0 auto 8px; }
 #alarm .aHead { font-size: 34px; line-height: 1.1; font-weight: 800; color: var(--bad); letter-spacing: -.01em; }
 #alarm .aLines { white-space: pre-line; font-size: 15px; margin-top: 10px; color: var(--fg); }
-#alarm .aCodes { white-space: pre-line; font: 600 15px/1.4 var(--mono); margin-top: 10px; padding: 6px 10px; border-radius: 8px; background: var(--surface-2); word-break: break-word; }
-#alarm .aCodes[hidden] { display: none; }
+#alarm .aWhy { white-space: pre-line; font-size: 19px; line-height: 1.35; font-weight: 600; margin-top: 12px; color: var(--fg); max-height: 34vh; overflow: auto; }
+#alarm .aCodes { font: 12px/1.4 var(--mono); margin-top: 12px; color: var(--muted); word-break: break-word; }
+#alarm .aWhy[hidden], #alarm .aCodes[hidden] { display: none; }
 #alarm .aFoot { margin-top: 16px; }
 @keyframes alarmPulse { 0%, 100% { background: color-mix(in srgb, var(--bad) 14%, transparent); } 50% { background: color-mix(in srgb, var(--bad) 30%, transparent); } }
 @media (prefers-reduced-motion: reduce) { #alarm { animation: none; } }
@@ -533,6 +534,7 @@ html.dragging, html.dragging * { user-select: none !important; -webkit-user-sele
       <div class="aCard">
         <div class="aIcon" aria-hidden="true">!</div>
         <div class="aHead" id="aHead">Printer error</div>
+        <div class="aWhy" id="aWhy" hidden></div>
         <div class="aLines" id="aLines"></div>
         <div class="aCodes" id="aCodes" hidden></div>
         <div class="aFoot"><button id="aDismiss" class="primary">Dismiss</button></div>

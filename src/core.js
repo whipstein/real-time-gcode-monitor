@@ -1769,6 +1769,31 @@
            trackAge(trk).toFixed(1) + ' s old on arrival; G-code line ' + (!ln.seen ? 'not reported' : ln.trusted ? 'trusted (line ' + ln.n + ', ' + ln.used + ' used, leads by ' + ln.lead.toFixed(1) + ' s)' : 'reported but not trusted' + (ln.why ? ': ' + ln.why : ''));
   }
 
+  const CANCELLED = ['0300-400C', '0500-400E'];         // "The task was canceled." / "Job was cancelled.": somebody stopped the print, nothing broke
+  const CODE_PARTS = { '03': 'the motion and heating board', '05': 'the main board', '07': 'the AMS or the filament path', '0C': 'the camera and its checks', '12': 'the AMS lite', '18': 'the AMS HT' };
+  /* What a code means: Bambu's own words, which the plugin looks up (st.explain), or which part of the printer it is about and where to look. */
+  function codeMeaning(st, code) {
+    const t = st && st.explain && st.explain[code];
+    if (t) return t;
+    const part = CODE_PARTS[String(code).slice(0, 2).toUpperCase()];
+    return 'No explanation found for this code' + (part ? '; it is about ' + part : '') + '. The printer\u2019s screen or the Bambu Handy app may say more.';
+  }
+  /* the start of an explanation, for the badge: its first sentence, shortened at a word when it is long */
+  function shortMeaning(text, max) {
+    const all = String(text || ''), s = (all.match(/^.*?[.!?;](?=\s|$)/) || [all])[0].replace(/[.;]$/, '');
+    if (s.length <= max) return s;
+    const cut = s.slice(0, max - 1), at = cut.lastIndexOf(' ');
+    return (at > max / 2 ? cut.slice(0, at) : cut).replace(/[,;:]$/, '') + '\u2026';
+  }
+
+  /* the printer card's status line: what the printer is doing (`word`), and the error it reports, short; the tooltip has all of it, with the code */
+  function errorWords(st, word) {
+    if (!st || !(st.error > 0)) return { text: word, tip: word };
+    const code = st.error_text || '', known = st.explain && st.explain[code];
+    const full = word + '\n' + codeMeaning(st, code) + '\nCode ' + (code || '0x' + (st.error >>> 0).toString(16).toUpperCase());
+    if (CANCELLED.includes(code)) return { text: st.state === 'failed' || st.state === 'idle' || st.state === 'finished' ? 'Print cancelled' : word + ' \u00b7 print cancelled', tip: full };
+    return { text: word + ' \u00b7 ' + (known ? shortMeaning(known, 60) : 'error ' + (code || 'without a code')), tip: full };
+  }
   /* An error worth a big overlay, from the printer's status: null when there is none. The printer says so by its print_error number,
      by an HMS message of level fatal, by stopping at a stage that is a fault (filament out, cover open, temperature fault), or by
      calling the print failed. A level-2 HMS message (Bambu's "warning") is an alarm only when the printer has stopped for it: printers
@@ -1780,7 +1805,7 @@
     const hms = (st.hms || []).filter((h) => h.level === 1 || (h.level === 2 && halted));
     const err = st.error > 0, fault = st.fault || '', failed = st.state === 'failed';
     if (!err && !hms.length && !fault && !failed) return null;
-    const title = fault ? fault : failed ? 'The print failed' : 'Printer error';
+    const title = fault ? fault : err && CANCELLED.includes(st.error_text) ? 'The print was cancelled' : failed ? 'The print failed' : 'Printer error';
     const where = [];
     if (st.layer >= 1) where.push('layer ' + st.layer + (st.total > 0 ? ' of ' + st.total : ''));
     if (st.percent >= 0) where.push(st.percent + '%');
@@ -1789,18 +1814,22 @@
     if (where.length) lines.push('at ' + where.join(', '));
     if (st.state === 'paused' || fault) lines.push('The printer has paused and is waiting for you');
     else if (failed) lines.push('The printer has stopped this print');
-    const codes = [];
-    if (err) codes.push(st.error_text || ('0x' + (st.error >>> 0).toString(16).toUpperCase()));
-    for (const h of hms) codes.push('HMS ' + h.code);
+    const codes = [], why = [];
+    const say = (code) => { const t = codeMeaning(st, code); if (!why.includes(t)) why.push(t); };       // (an error often comes both ways, with the same words)
+    if (err) { codes.push(st.error_text || ('0x' + (st.error >>> 0).toString(16).toUpperCase())); say(st.error_text || ''); }
+    for (const h of hms) { codes.push('HMS ' + h.code); say(h.code); }
+    if (failed && !codes.length && !fault) why.push('The printer did not say why.');
+    const known = [st.error_text].concat(hms.map((h) => h.code)).map((c) => st.explain && st.explain[c]).find(Boolean);
     return { key: [st.state, st.error, fault, hms.map((h) => h.code).join(','), st.task || st.job || ''].join('|'),
-             title: title, lines: lines, codes: codes, stopped: failed || st.state === 'paused' || !!fault };
+             title: title, why: why, brief: known ? shortMeaning(known, 60) : '', lines: lines, codes: codes, stopped: failed || st.state === 'paused' || !!fault };
   }
 
   /* the printer's HMS messages that are no alarm (warnings while it prints on, common and info messages): ['HMS 0500-0100-0002-000B (warning)', ...] */
   function liveNotices(st) {
     if (!st || !Array.isArray(st.hms)) return [];
     const a = liveAlarm(st), shown = new Set(a ? a.codes : []), kind = { 1: 'fatal', 2: 'warning', 3: 'common', 4: 'info' };
-    return st.hms.filter((h) => h && h.code && !shown.has('HMS ' + h.code)).map((h) => 'HMS ' + h.code + ' (' + (kind[h.level] || 'level ' + h.level) + ')');
+    return st.hms.filter((h) => h && h.code && !shown.has('HMS ' + h.code)).map((h) => 'HMS ' + h.code + ' (' + (kind[h.level] || 'level ' + h.level) + ')' +
+      (st.explain && st.explain[h.code] ? ': ' + st.explain[h.code] : ''));
   }
   /* one frame of the live clock: catch up quickly when behind (jump when far behind), run at
      `rate` inside the window, wait at its end, and drop back when far ahead */
@@ -2115,7 +2144,7 @@
   const api = { TM_CATS, TM_NAMES, TM_D, TM_D_OLD, TM_FIXED, TM_L1_A, TM_L1_B, tmUpgrade, tmUpgradeStore, TM_MIN_N, tmPrep, tmPos, tmSpan, tmSpanPlan, tmPrior, tmLevel, tmFactor, tmKey, tmStore, tmEntry, tmSolve, tmTheta, tmModelFor, tmTransfer, TM_LEVEL_F, tmFold, applyLearned, keepPlace, tmFresh, tmDiag, tmChangeCandidates, tmWhichChange, tmPickChange,
                 CHANGE_PHASES, changeAt, parseGcode, planJob, computeBeads, applyTiming, moveAt, stateIn, FEATURES, featureId, parseDuration,
                 FL_EXTRUDE, FL_TRAVEL, FL_EONLY, FL_DWELL, FL_ARC, FL_STOP, FL_SKIP, FLAG_INFO, flagLabel,
-                SUPPORT_FEATURES, featureSegments, layerCount, layerWindow, percentWindow, printEnd, setupEnd, liveWindow, liveAdvance, liveNotices, liveSpeed, liveTracker, liveObserve, liveRebase, liveClock, liveCoast, lineTime, trackInfo, clockAt, replayError, liveErrors, fnvHash, jobFingerprint, liveAlarm, REC_FIELDS, recReports, replayRecording, learnFromRecording, bedSlides, CAM_VIEW, CAM_REF_Y, camViewCfg, camViewApplies, camViewPose, camViewFov, shellSegments, frameSegments, SHELL_FEATURES, shellBounds, shellClusters, targetAlternatives, featureStats, meshCorners, navMode, dragMap, wheelZoomFactor, DRAG_DEFAULTS };
+                SUPPORT_FEATURES, featureSegments, layerCount, layerWindow, percentWindow, printEnd, setupEnd, liveWindow, liveAdvance, liveNotices, errorWords, liveSpeed, liveTracker, liveObserve, liveRebase, liveClock, liveCoast, lineTime, trackInfo, clockAt, replayError, liveErrors, fnvHash, jobFingerprint, liveAlarm, REC_FIELDS, recReports, replayRecording, learnFromRecording, bedSlides, CAM_VIEW, CAM_REF_Y, camViewCfg, camViewApplies, camViewPose, camViewFov, shellSegments, frameSegments, SHELL_FEATURES, shellBounds, shellClusters, targetAlternatives, featureStats, meshCorners, navMode, dragMap, wheelZoomFactor, DRAG_DEFAULTS };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.PlaybackCore = api;
 })(typeof self !== 'undefined' ? self : this);

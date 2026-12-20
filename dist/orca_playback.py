@@ -101,6 +101,8 @@ asked about one by one.
 Files this plugin writes: only inside its own folder (.captures/<id>.gcode + <id>.json for each of the last slices, and
 <id>.model, the model's triangles saved with that slice when the tab's shadow is on; latest.json pointing at the newest, and
 exports/ for videos and pictures when OrcaSlicer's page can't show a Save dialog).
+Files it reads besides those: OrcaSlicer's temp folder and recent projects (above), and Bambu's explanations of the printers' error codes, which
+OrcaSlicer keeps in its data folder and its resources (hms/hms_en_<model>.json), to say what an error means.
 Network access: none, unless you turn Live on; then only the connection to the printer address you
 entered (OrcaSlicer asks first). No processes started.
 """
@@ -511,8 +513,9 @@ label.inline { display: inline-flex; align-items: center; gap: 5px; color: var(-
 #alarm .aIcon { width: 66px; height: 66px; border-radius: 50%; background: var(--bad); color: #fff; font: 800 46px/66px var(--sans, system-ui); margin: 0 auto 8px; }
 #alarm .aHead { font-size: 34px; line-height: 1.1; font-weight: 800; color: var(--bad); letter-spacing: -.01em; }
 #alarm .aLines { white-space: pre-line; font-size: 15px; margin-top: 10px; color: var(--fg); }
-#alarm .aCodes { white-space: pre-line; font: 600 15px/1.4 var(--mono); margin-top: 10px; padding: 6px 10px; border-radius: 8px; background: var(--surface-2); word-break: break-word; }
-#alarm .aCodes[hidden] { display: none; }
+#alarm .aWhy { white-space: pre-line; font-size: 19px; line-height: 1.35; font-weight: 600; margin-top: 12px; color: var(--fg); max-height: 34vh; overflow: auto; }
+#alarm .aCodes { font: 12px/1.4 var(--mono); margin-top: 12px; color: var(--muted); word-break: break-word; }
+#alarm .aWhy[hidden], #alarm .aCodes[hidden] { display: none; }
 #alarm .aFoot { margin-top: 16px; }
 @keyframes alarmPulse { 0%, 100% { background: color-mix(in srgb, var(--bad) 14%, transparent); } 50% { background: color-mix(in srgb, var(--bad) 30%, transparent); } }
 @media (prefers-reduced-motion: reduce) { #alarm { animation: none; } }
@@ -907,6 +910,7 @@ html.dragging, html.dragging * { user-select: none !important; -webkit-user-sele
       <div class="aCard">
         <div class="aIcon" aria-hidden="true">!</div>
         <div class="aHead" id="aHead">Printer error</div>
+        <div class="aWhy" id="aWhy" hidden></div>
         <div class="aLines" id="aLines"></div>
         <div class="aCodes" id="aCodes" hidden></div>
         <div class="aFoot"><button id="aDismiss" class="primary">Dismiss</button></div>
@@ -2928,6 +2932,31 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
            trackAge(trk).toFixed(1) + ' s old on arrival; G-code line ' + (!ln.seen ? 'not reported' : ln.trusted ? 'trusted (line ' + ln.n + ', ' + ln.used + ' used, leads by ' + ln.lead.toFixed(1) + ' s)' : 'reported but not trusted' + (ln.why ? ': ' + ln.why : ''));
   }
 
+  const CANCELLED = ['0300-400C', '0500-400E'];         // "The task was canceled." / "Job was cancelled.": somebody stopped the print, nothing broke
+  const CODE_PARTS = { '03': 'the motion and heating board', '05': 'the main board', '07': 'the AMS or the filament path', '0C': 'the camera and its checks', '12': 'the AMS lite', '18': 'the AMS HT' };
+  /* What a code means: Bambu's own words, which the plugin looks up (st.explain), or which part of the printer it is about and where to look. */
+  function codeMeaning(st, code) {
+    const t = st && st.explain && st.explain[code];
+    if (t) return t;
+    const part = CODE_PARTS[String(code).slice(0, 2).toUpperCase()];
+    return 'No explanation found for this code' + (part ? '; it is about ' + part : '') + '. The printer\u2019s screen or the Bambu Handy app may say more.';
+  }
+  /* the start of an explanation, for the badge: its first sentence, shortened at a word when it is long */
+  function shortMeaning(text, max) {
+    const all = String(text || ''), s = (all.match(/^.*?[.!?;](?=\s|$)/) || [all])[0].replace(/[.;]$/, '');
+    if (s.length <= max) return s;
+    const cut = s.slice(0, max - 1), at = cut.lastIndexOf(' ');
+    return (at > max / 2 ? cut.slice(0, at) : cut).replace(/[,;:]$/, '') + '\u2026';
+  }
+
+  /* the printer card's status line: what the printer is doing (`word`), and the error it reports, short; the tooltip has all of it, with the code */
+  function errorWords(st, word) {
+    if (!st || !(st.error > 0)) return { text: word, tip: word };
+    const code = st.error_text || '', known = st.explain && st.explain[code];
+    const full = word + '\n' + codeMeaning(st, code) + '\nCode ' + (code || '0x' + (st.error >>> 0).toString(16).toUpperCase());
+    if (CANCELLED.includes(code)) return { text: st.state === 'failed' || st.state === 'idle' || st.state === 'finished' ? 'Print cancelled' : word + ' \u00b7 print cancelled', tip: full };
+    return { text: word + ' \u00b7 ' + (known ? shortMeaning(known, 60) : 'error ' + (code || 'without a code')), tip: full };
+  }
   /* An error worth a big overlay, from the printer's status: null when there is none. The printer says so by its print_error number,
      by an HMS message of level fatal, by stopping at a stage that is a fault (filament out, cover open, temperature fault), or by
      calling the print failed. A level-2 HMS message (Bambu's "warning") is an alarm only when the printer has stopped for it: printers
@@ -2939,7 +2968,7 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
     const hms = (st.hms || []).filter((h) => h.level === 1 || (h.level === 2 && halted));
     const err = st.error > 0, fault = st.fault || '', failed = st.state === 'failed';
     if (!err && !hms.length && !fault && !failed) return null;
-    const title = fault ? fault : failed ? 'The print failed' : 'Printer error';
+    const title = fault ? fault : err && CANCELLED.includes(st.error_text) ? 'The print was cancelled' : failed ? 'The print failed' : 'Printer error';
     const where = [];
     if (st.layer >= 1) where.push('layer ' + st.layer + (st.total > 0 ? ' of ' + st.total : ''));
     if (st.percent >= 0) where.push(st.percent + '%');
@@ -2948,18 +2977,22 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
     if (where.length) lines.push('at ' + where.join(', '));
     if (st.state === 'paused' || fault) lines.push('The printer has paused and is waiting for you');
     else if (failed) lines.push('The printer has stopped this print');
-    const codes = [];
-    if (err) codes.push(st.error_text || ('0x' + (st.error >>> 0).toString(16).toUpperCase()));
-    for (const h of hms) codes.push('HMS ' + h.code);
+    const codes = [], why = [];
+    const say = (code) => { const t = codeMeaning(st, code); if (!why.includes(t)) why.push(t); };       // (an error often comes both ways, with the same words)
+    if (err) { codes.push(st.error_text || ('0x' + (st.error >>> 0).toString(16).toUpperCase())); say(st.error_text || ''); }
+    for (const h of hms) { codes.push('HMS ' + h.code); say(h.code); }
+    if (failed && !codes.length && !fault) why.push('The printer did not say why.');
+    const known = [st.error_text].concat(hms.map((h) => h.code)).map((c) => st.explain && st.explain[c]).find(Boolean);
     return { key: [st.state, st.error, fault, hms.map((h) => h.code).join(','), st.task || st.job || ''].join('|'),
-             title: title, lines: lines, codes: codes, stopped: failed || st.state === 'paused' || !!fault };
+             title: title, why: why, brief: known ? shortMeaning(known, 60) : '', lines: lines, codes: codes, stopped: failed || st.state === 'paused' || !!fault };
   }
 
   /* the printer's HMS messages that are no alarm (warnings while it prints on, common and info messages): ['HMS 0500-0100-0002-000B (warning)', ...] */
   function liveNotices(st) {
     if (!st || !Array.isArray(st.hms)) return [];
     const a = liveAlarm(st), shown = new Set(a ? a.codes : []), kind = { 1: 'fatal', 2: 'warning', 3: 'common', 4: 'info' };
-    return st.hms.filter((h) => h && h.code && !shown.has('HMS ' + h.code)).map((h) => 'HMS ' + h.code + ' (' + (kind[h.level] || 'level ' + h.level) + ')');
+    return st.hms.filter((h) => h && h.code && !shown.has('HMS ' + h.code)).map((h) => 'HMS ' + h.code + ' (' + (kind[h.level] || 'level ' + h.level) + ')' +
+      (st.explain && st.explain[h.code] ? ': ' + st.explain[h.code] : ''));
   }
   /* one frame of the live clock: catch up quickly when behind (jump when far behind), run at
      `rate` inside the window, wait at its end, and drop back when far ahead */
@@ -3274,7 +3307,7 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
   const api = { TM_CATS, TM_NAMES, TM_D, TM_D_OLD, TM_FIXED, TM_L1_A, TM_L1_B, tmUpgrade, tmUpgradeStore, TM_MIN_N, tmPrep, tmPos, tmSpan, tmSpanPlan, tmPrior, tmLevel, tmFactor, tmKey, tmStore, tmEntry, tmSolve, tmTheta, tmModelFor, tmTransfer, TM_LEVEL_F, tmFold, applyLearned, keepPlace, tmFresh, tmDiag, tmChangeCandidates, tmWhichChange, tmPickChange,
                 CHANGE_PHASES, changeAt, parseGcode, planJob, computeBeads, applyTiming, moveAt, stateIn, FEATURES, featureId, parseDuration,
                 FL_EXTRUDE, FL_TRAVEL, FL_EONLY, FL_DWELL, FL_ARC, FL_STOP, FL_SKIP, FLAG_INFO, flagLabel,
-                SUPPORT_FEATURES, featureSegments, layerCount, layerWindow, percentWindow, printEnd, setupEnd, liveWindow, liveAdvance, liveNotices, liveSpeed, liveTracker, liveObserve, liveRebase, liveClock, liveCoast, lineTime, trackInfo, clockAt, replayError, liveErrors, fnvHash, jobFingerprint, liveAlarm, REC_FIELDS, recReports, replayRecording, learnFromRecording, bedSlides, CAM_VIEW, CAM_REF_Y, camViewCfg, camViewApplies, camViewPose, camViewFov, shellSegments, frameSegments, SHELL_FEATURES, shellBounds, shellClusters, targetAlternatives, featureStats, meshCorners, navMode, dragMap, wheelZoomFactor, DRAG_DEFAULTS };
+                SUPPORT_FEATURES, featureSegments, layerCount, layerWindow, percentWindow, printEnd, setupEnd, liveWindow, liveAdvance, liveNotices, errorWords, liveSpeed, liveTracker, liveObserve, liveRebase, liveClock, liveCoast, lineTime, trackInfo, clockAt, replayError, liveErrors, fnvHash, jobFingerprint, liveAlarm, REC_FIELDS, recReports, replayRecording, learnFromRecording, bedSlides, CAM_VIEW, CAM_REF_Y, camViewCfg, camViewApplies, camViewPose, camViewFov, shellSegments, frameSegments, SHELL_FEATURES, shellBounds, shellClusters, targetAlternatives, featureStats, meshCorners, navMode, dragMap, wheelZoomFactor, DRAG_DEFAULTS };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.PlaybackCore = api;
 })(typeof self !== 'undefined' ? self : this);
@@ -5624,7 +5657,7 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
     let text = 'Live' + (word ? ' · ' + word : ''), cls = '';
     if (dbg.on) text += ' · REC';
     if (st.state === 'running' && st.speed_pct > 0 && live.rate > 0) text += ' \u00b7 ' + (st.speed_name || 'speed') + ' \u00d7' + liveRateNow().toFixed(2);
-    if (live.alarm) { text += ' \u00b7 ERROR' + (live.alarm.codes[0] ? ' ' + live.alarm.codes[0] : ''); cls = 'bad'; }
+    if (live.alarm) { text += ' \u00b7 ERROR' + (live.alarm.brief ? ': ' + live.alarm.brief : live.alarm.codes[0] ? ' ' + live.alarm.codes[0] : ''); cls = 'bad'; }
     if (live.blank && (live.blank.looking || live.blank.loading || live.searching)) {
       cls = live.alarm ? 'bad' : '';
       text += live.blank.loading ? ' \u00b7 loading the printer\u2019s print\u2026' : ' \u00b7 looking for the printer\u2019s print' + (st.total > 0 ? ' (' + st.total + ' layers)' : '') + '\u2026';
@@ -5711,8 +5744,8 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
                    failed: 'Print stopped', unknown: 'Waiting for status',
                    paused: /paused/i.test(stage) ? stage : 'Paused' + (stage ? ' \u00b7 ' + stage : '') }[st.state] || '';
     const bad = st.error > 0;
-    const text = word + (bad ? ' \u00b7 error 0x' + (st.error >>> 0).toString(16).toUpperCase() : '');
-    $('pState').textContent = text; $('pState').title = text;          // a long status is cut to the card's width; the tooltip has all of it
+    const said = C.errorWords(st, word);                               // (an error in words: its number means nothing to anybody)
+    $('pState').textContent = said.text; $('pState').title = said.tip;          // a long status is cut to the card's width; the tooltip has all of it
     $('pState').classList.toggle('warn', bad);
     $('pBed').textContent = fmtTemp(st.bed, st.bed_target);
     const heating = (v, t) => typeof v === 'number' && typeof t === 'number' && t > 0 && Math.abs(v - t) > 5;     // still warming up or cooling
@@ -5769,7 +5802,9 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
     el.hidden = false; el.classList.toggle('stopped', a.stopped);
     $('aHead').textContent = a.title;
     $('aLines').textContent = a.lines.join('\n');
-    $('aCodes').textContent = a.codes.join('\n');
+    $('aWhy').textContent = a.why.join('\n\n');
+    $('aWhy').hidden = !a.why.length;
+    $('aCodes').textContent = (a.codes.length > 1 ? 'Codes ' : 'Code ') + a.codes.join(', ');
     $('aCodes').hidden = !a.codes.length;
   }
   $('aDismiss').addEventListener('click', () => { if (live.alarm) live.dismissed = live.alarm.key; renderAlarm(); renderLiveBadge(); });
@@ -5781,7 +5816,7 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
     const t = liveText();
     b.hidden = false; b.className = 'badge ' + t.cls; b.textContent = t.text;
     const notes = C.liveNotices(live.st);
-    b.title = (live.st && live.st.job ? 'Printer job: ' + live.st.job + '\n' : '') + (notes.length ? 'Printer messages (not errors: the print goes on): ' + notes.join(', ') + '\n' : '') + (live.st ? C.trackInfo(live.trk) : '') + (dbg.on ? '\nRecording debug data: ' + dbg.reps + ' reports, ' + (dbg.size / 1e6).toFixed(1) + ' MB' : '');
+    b.title = (live.st && live.st.job ? 'Printer job: ' + live.st.job + '\n' : '') + (notes.length ? 'Printer messages (not errors: the print goes on): ' + notes.join('\n') + '\n' : '') + (live.alarm ? 'Error: ' + live.alarm.why.concat(live.alarm.codes).join('\n') + '\n' : '') + (live.st ? C.trackInfo(live.trk) : '') + (dbg.on ? '\nRecording debug data: ' + dbg.reps + ' reports, ' + (dbg.size / 1e6).toFixed(1) + ' MB' : '');
     dbgRender();
   }
   function liveSet(on) {
@@ -5947,7 +5982,8 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
     L.push('debug recording: ' + (dbg.lines.length ? (dbg.on ? 'on' : 'stopped') + ', ' + dbg.reps + ' reports, ' + dbg.clocks + ' clock samples, ' + dbg.errs + ' errors, ' + (dbg.size / 1e6).toFixed(1) + ' MB' + (dbg.capped ? ' (size limit)' : '') + (dbg.saved ? ', ' + dbg.saved : dbg.dirty ? ', not saved' : '') : 'off') + (prefs.dbgDir ? ' · folder set: ' + prefs.dbgDir : ''));
     L.push('playback stops (not by the transport): ' + (stops.length ? stops.slice(-8).map((x) => clock(x.at) + ' at ' + fmtTime(x.t) + ': ' + x.what).join('; ') : 'none since the tab was opened'));
     if (live.st) L.push('printer status: state ' + live.st.state + ', layer ' + live.st.layer + ' / ' + live.st.total + ', ' + live.st.percent + '%, ' + live.st.remaining_min + ' min left (as the printer says), stage ' + live.st.stage + ', print_error ' + (live.st.error > 0 ? (live.st.error_text || live.st.error) : 'none') +
-                        ', HMS ' + ((live.st.hms || []).map((h) => h.code + ' (level ' + h.level + ')').join(', ') || 'none') + (live.st.fault ? ', fault: ' + live.st.fault : ''));
+                        ', HMS ' + ((live.st.hms || []).map((h) => h.code + ' (level ' + h.level + ')').join(', ') || 'none') +
+                        (Object.keys(live.st.explain || {}).length ? ', explained: ' + Object.entries(live.st.explain).map((x) => x[0] + ' \u201c' + x[1] + '\u201d').join(', ') : '') + (live.st.fault ? ', fault: ' + live.st.fault : ''));
     if (live.st) L.push('printer\u2019s job: \u201c' + (live.st.job || '') + '\u201d, file \u201c' + (live.st.file || '') + '\u201d' + (live.st.origin ? ', a ' + live.st.origin + ' print' : '') +
                         (live.noMatch ? '; no slice found: ' + (live.noMatch.reason || '') + (live.retryAt > 0 ? ' (looking again, try ' + (live.retryN + 1) + ' of ' + LIVE_PICK_RETRIES + ')' : live.retryN ? ' (looked again ' + live.retryN + ' time(s))' : '') + (live.blank ? '; nothing is shown (no other print in its place)' : '') : ''));
     if (live.settings && Array.isArray(live.settings.printers)) L.push('printer: ' + printerName() + ' (' + printerId() + '), ' + live.settings.printers.length + ' saved; learned timing and the Cam view are kept for each');
@@ -21577,6 +21613,77 @@ def error_code_text(code):
     return "%04X-%04X" % ((code >> 16) & 0xFFFF, code & 0xFFFF) if code > 0 else ""
 
 
+def error_text_dirs():
+    """The folders OrcaSlicer keeps Bambu's explanations of the printers' codes in, newest first: the one in its data folder (it downloads a file there for
+    each printer model it has been connected to), then the one it came with. A plugin may read both without asking (docs/HLSD/plugin-permissions.md in its
+    source: the data folder and the resources folder are allowed roots). The resources folder is found by walking up from its own Python's library."""
+    out, folder = [], _data_dir()
+    if folder:
+        out.append(os.path.join(folder, "hms"))
+    folder = os.path.dirname(os.path.abspath(os.__file__))
+    for _ in range(6):
+        folder = os.path.dirname(folder)
+        out += [os.path.join(folder, "hms"), os.path.join(folder, "resources", "hms")]
+    found = {}
+    for path in out:
+        if os.path.isdir(path):
+            info = os.stat(path)
+            found.setdefault((info.st_dev, info.st_ino) if info.st_ino else path, path)       # (a Mac finds "resources" where "Resources" is: one folder)
+    return list(found.values())
+
+
+def read_error_texts(path):
+    """One of those files as {code: explanation}: {"data": {"device_hms": {"en": [{"ecode", "intro"}, ...]}, "device_error": {...}}}. The codes are
+    in hex without dashes, 8 digits for print_error and 16 for an HMS message. Some have no explanation; those are left out."""
+    with open(path, "r", encoding="utf-8") as handle:
+        data = json.load(handle)["data"]
+    out = {}
+    for part in ("device_hms", "device_error"):
+        rows = (data.get(part) or {}).get("en")
+        for row in rows if isinstance(rows, list) else ():
+            text = " ".join(str(row.get("intro") or "").split())
+            if text:
+                out.setdefault(str(row.get("ecode") or "").upper(), text[:500])
+    return out
+
+
+ERROR_TEXT_RETRY = 600.0             # a code not found is looked for again after this long: OrcaSlicer may download the file only once it is connected
+_ERROR_TEXTS = {}                    # (model, code) -> (explanation, when it was looked up)
+
+
+def error_explanation(serial, code):
+    """What a code such as '0300-400C' means, in Bambu's own words, or "" when no file says. The file of the printer's own model comes first (named by the
+    first three characters of the serial number); the other models' files stand in for it, as a code means the same on all of them."""
+    model, key = str(serial or "")[:3].upper(), str(code or "").replace("-", "").upper()
+    if not key:
+        return ""
+    known = _ERROR_TEXTS.get((model, key))
+    if known and (known[0] or time.time() - known[1] < ERROR_TEXT_RETRY):
+        return known[0]
+    text = ""
+    try:
+        names = [f"hms_en_{m}.json" for m in (model, "039", "20P", "093", "094", "22E", "239", "26A", "31B")]
+        dirs = error_text_dirs()
+        for path in dict.fromkeys(os.path.join(d, n) for n in names for d in dirs):
+            if not os.path.isfile(path):
+                continue
+            try:
+                text = read_error_texts(path).get(key, "")
+            except Exception:            # (half written, or not laid out as expected: the next one)
+                continue
+            if text:
+                break
+    except Exception:                    # an explanation is an extra: the status must go out without it
+        text = ""
+    _ERROR_TEXTS[(model, key)] = (text, time.time())
+    return text
+
+
+def error_explanations(serial, codes):
+    """{code: explanation} for the codes that have one."""
+    return {c: t for c, t in ((c, error_explanation(serial, c)) for c in codes if c) if t}
+
+
 class MqttError(Exception):
     pass
 
@@ -21896,6 +22003,7 @@ class LiveFeed(threading.Thread):
                 return None
         state = LIVE_STATES.get(str(r.get("gcode_state", "")).upper()) if r.get("gcode_state") else None
         stage = num("stg_cur", -1)
+        error_text, hms = error_code_text(num("print_error", 0)), hms_entries(r.get("hms"))
         absent = NO_FANS.get(str(self.cfg.get("serial", ""))[:3], ())          # fans this model does not have: no value for them
         return {"cmd": "live_status", "link": "online", "state": state or "unknown",
                 "layer": num("layer_num", -1), "total": num("total_layer_num", 0), "percent": num("mc_percent", -1),
@@ -21919,8 +22027,8 @@ class LiveFeed(threading.Thread):
                 "fan_chamber_raw": None if "chamber" in absent else raw("big_fan2_speed"), "fans_absent": list(absent),
                 "fan_scale": 255 if exact else 15,           # what the raw numbers count to
                 "stage": stage, "stage_text": "" if stage in (-1, 0, 255) else STAGES.get(stage, f"stage {stage}"),
-                "error": num("print_error", 0), "error_text": error_code_text(num("print_error", 0)),
-                "hms": hms_entries(r.get("hms")), "fault": FAULT_STAGES.get(stage, ""),
+                "error": num("print_error", 0), "error_text": error_text,
+                "hms": hms, "explain": error_explanations(self.cfg.get("serial", ""), [error_text] + [h["code"] for h in hms]), "fault": FAULT_STAGES.get(stage, ""),
                 "airduct": AIRDUCT_MODES.get(self.duct["mode"]), "fan_right": self.duct["right"],
                 "fan_labels": fan_labels(self.cfg.get("serial", ""), AIRDUCT_MODES.get(self.duct["mode"])),
                 "speed_level": num("spd_lvl", 0), "speed_mag": num("spd_mag", 0),

@@ -2343,7 +2343,7 @@
     let text = 'Live' + (word ? ' · ' + word : ''), cls = '';
     if (dbg.on) text += ' · REC';
     if (st.state === 'running' && st.speed_pct > 0 && live.rate > 0) text += ' \u00b7 ' + (st.speed_name || 'speed') + ' \u00d7' + liveRateNow().toFixed(2);
-    if (live.alarm) { text += ' \u00b7 ERROR' + (live.alarm.codes[0] ? ' ' + live.alarm.codes[0] : ''); cls = 'bad'; }
+    if (live.alarm) { text += ' \u00b7 ERROR' + (live.alarm.brief ? ': ' + live.alarm.brief : live.alarm.codes[0] ? ' ' + live.alarm.codes[0] : ''); cls = 'bad'; }
     if (live.blank && (live.blank.looking || live.blank.loading || live.searching)) {
       cls = live.alarm ? 'bad' : '';
       text += live.blank.loading ? ' \u00b7 loading the printer\u2019s print\u2026' : ' \u00b7 looking for the printer\u2019s print' + (st.total > 0 ? ' (' + st.total + ' layers)' : '') + '\u2026';
@@ -2430,8 +2430,8 @@
                    failed: 'Print stopped', unknown: 'Waiting for status',
                    paused: /paused/i.test(stage) ? stage : 'Paused' + (stage ? ' \u00b7 ' + stage : '') }[st.state] || '';
     const bad = st.error > 0;
-    const text = word + (bad ? ' \u00b7 error 0x' + (st.error >>> 0).toString(16).toUpperCase() : '');
-    $('pState').textContent = text; $('pState').title = text;          // a long status is cut to the card's width; the tooltip has all of it
+    const said = C.errorWords(st, word);                               // (an error in words: its number means nothing to anybody)
+    $('pState').textContent = said.text; $('pState').title = said.tip;          // a long status is cut to the card's width; the tooltip has all of it
     $('pState').classList.toggle('warn', bad);
     $('pBed').textContent = fmtTemp(st.bed, st.bed_target);
     const heating = (v, t) => typeof v === 'number' && typeof t === 'number' && t > 0 && Math.abs(v - t) > 5;     // still warming up or cooling
@@ -2488,7 +2488,9 @@
     el.hidden = false; el.classList.toggle('stopped', a.stopped);
     $('aHead').textContent = a.title;
     $('aLines').textContent = a.lines.join('\n');
-    $('aCodes').textContent = a.codes.join('\n');
+    $('aWhy').textContent = a.why.join('\n\n');
+    $('aWhy').hidden = !a.why.length;
+    $('aCodes').textContent = (a.codes.length > 1 ? 'Codes ' : 'Code ') + a.codes.join(', ');
     $('aCodes').hidden = !a.codes.length;
   }
   $('aDismiss').addEventListener('click', () => { if (live.alarm) live.dismissed = live.alarm.key; renderAlarm(); renderLiveBadge(); });
@@ -2500,7 +2502,7 @@
     const t = liveText();
     b.hidden = false; b.className = 'badge ' + t.cls; b.textContent = t.text;
     const notes = C.liveNotices(live.st);
-    b.title = (live.st && live.st.job ? 'Printer job: ' + live.st.job + '\n' : '') + (notes.length ? 'Printer messages (not errors: the print goes on): ' + notes.join(', ') + '\n' : '') + (live.st ? C.trackInfo(live.trk) : '') + (dbg.on ? '\nRecording debug data: ' + dbg.reps + ' reports, ' + (dbg.size / 1e6).toFixed(1) + ' MB' : '');
+    b.title = (live.st && live.st.job ? 'Printer job: ' + live.st.job + '\n' : '') + (notes.length ? 'Printer messages (not errors: the print goes on): ' + notes.join('\n') + '\n' : '') + (live.alarm ? 'Error: ' + live.alarm.why.concat(live.alarm.codes).join('\n') + '\n' : '') + (live.st ? C.trackInfo(live.trk) : '') + (dbg.on ? '\nRecording debug data: ' + dbg.reps + ' reports, ' + (dbg.size / 1e6).toFixed(1) + ' MB' : '');
     dbgRender();
   }
   function liveSet(on) {
@@ -2666,7 +2668,8 @@
     L.push('debug recording: ' + (dbg.lines.length ? (dbg.on ? 'on' : 'stopped') + ', ' + dbg.reps + ' reports, ' + dbg.clocks + ' clock samples, ' + dbg.errs + ' errors, ' + (dbg.size / 1e6).toFixed(1) + ' MB' + (dbg.capped ? ' (size limit)' : '') + (dbg.saved ? ', ' + dbg.saved : dbg.dirty ? ', not saved' : '') : 'off') + (prefs.dbgDir ? ' · folder set: ' + prefs.dbgDir : ''));
     L.push('playback stops (not by the transport): ' + (stops.length ? stops.slice(-8).map((x) => clock(x.at) + ' at ' + fmtTime(x.t) + ': ' + x.what).join('; ') : 'none since the tab was opened'));
     if (live.st) L.push('printer status: state ' + live.st.state + ', layer ' + live.st.layer + ' / ' + live.st.total + ', ' + live.st.percent + '%, ' + live.st.remaining_min + ' min left (as the printer says), stage ' + live.st.stage + ', print_error ' + (live.st.error > 0 ? (live.st.error_text || live.st.error) : 'none') +
-                        ', HMS ' + ((live.st.hms || []).map((h) => h.code + ' (level ' + h.level + ')').join(', ') || 'none') + (live.st.fault ? ', fault: ' + live.st.fault : ''));
+                        ', HMS ' + ((live.st.hms || []).map((h) => h.code + ' (level ' + h.level + ')').join(', ') || 'none') +
+                        (Object.keys(live.st.explain || {}).length ? ', explained: ' + Object.entries(live.st.explain).map((x) => x[0] + ' \u201c' + x[1] + '\u201d').join(', ') : '') + (live.st.fault ? ', fault: ' + live.st.fault : ''));
     if (live.st) L.push('printer\u2019s job: \u201c' + (live.st.job || '') + '\u201d, file \u201c' + (live.st.file || '') + '\u201d' + (live.st.origin ? ', a ' + live.st.origin + ' print' : '') +
                         (live.noMatch ? '; no slice found: ' + (live.noMatch.reason || '') + (live.retryAt > 0 ? ' (looking again, try ' + (live.retryN + 1) + ' of ' + LIVE_PICK_RETRIES + ')' : live.retryN ? ' (looked again ' + live.retryN + ' time(s))' : '') + (live.blank ? '; nothing is shown (no other print in its place)' : '') : ''));
     if (live.settings && Array.isArray(live.settings.printers)) L.push('printer: ' + printerName() + ' (' + printerId() + '), ' + live.settings.printers.length + ' saved; learned timing and the Cam view are kept for each');

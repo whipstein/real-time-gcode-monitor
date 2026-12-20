@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Printer errors are explained: the red overlay says what is wrong and what to do about it, in Bambu Lab's own words, with the code small under it. The badge at the top and the printer card say it in short instead of showing a number (the card said, for example, `error 0x300400C`), and a print somebody stopped is called cancelled. The explanations come from the files OrcaSlicer keeps on the computer for each printer model
 - Live: the clock waits while the printer gets ready (heating the bed or chamber, cleaning the nozzle, loading filament, levelling), instead of counting down through it on a guess of how long it takes. Until layer 1 begins, the time left is that of the printing itself ("after setup"), held still. The clock also waits when the printer stops for such a thing in the middle of a print
 - Live: a print that started while the replay was still at the end of the one before no longer begins several minutes in (the clock went to the end of the setup), and the last print's layer and percent, which the printer goes on reporting while it prepares, are no longer taken for the new print's
 - The **Follow** and **Fixed** buttons are one drop-down in the Model box: Free (the camera stays where you put it, as with both off before), Follow or Fixed. F and X still switch them

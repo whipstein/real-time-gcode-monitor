@@ -46,6 +46,8 @@ asked about one by one.
 Files this plugin writes: only inside its own folder (.captures/<id>.gcode + <id>.json for each of the last slices, and
 <id>.model, the model's triangles saved with that slice when the tab's shadow is on; latest.json pointing at the newest, and
 exports/ for videos and pictures when OrcaSlicer's page can't show a Save dialog).
+Files it reads besides those: OrcaSlicer's temp folder and recent projects (above), and Bambu's explanations of the printers' error codes, which
+OrcaSlicer keeps in its data folder and its resources (hms/hms_en_<model>.json), to say what an error means.
 Network access: none, unless you turn Live on; then only the connection to the printer address you
 entered (OrcaSlicer asks first). No processes started.
 """
@@ -1942,6 +1944,77 @@ def error_code_text(code):
     return "%04X-%04X" % ((code >> 16) & 0xFFFF, code & 0xFFFF) if code > 0 else ""
 
 
+def error_text_dirs():
+    """The folders OrcaSlicer keeps Bambu's explanations of the printers' codes in, newest first: the one in its data folder (it downloads a file there for
+    each printer model it has been connected to), then the one it came with. A plugin may read both without asking (docs/HLSD/plugin-permissions.md in its
+    source: the data folder and the resources folder are allowed roots). The resources folder is found by walking up from its own Python's library."""
+    out, folder = [], _data_dir()
+    if folder:
+        out.append(os.path.join(folder, "hms"))
+    folder = os.path.dirname(os.path.abspath(os.__file__))
+    for _ in range(6):
+        folder = os.path.dirname(folder)
+        out += [os.path.join(folder, "hms"), os.path.join(folder, "resources", "hms")]
+    found = {}
+    for path in out:
+        if os.path.isdir(path):
+            info = os.stat(path)
+            found.setdefault((info.st_dev, info.st_ino) if info.st_ino else path, path)       # (a Mac finds "resources" where "Resources" is: one folder)
+    return list(found.values())
+
+
+def read_error_texts(path):
+    """One of those files as {code: explanation}: {"data": {"device_hms": {"en": [{"ecode", "intro"}, ...]}, "device_error": {...}}}. The codes are
+    in hex without dashes, 8 digits for print_error and 16 for an HMS message. Some have no explanation; those are left out."""
+    with open(path, "r", encoding="utf-8") as handle:
+        data = json.load(handle)["data"]
+    out = {}
+    for part in ("device_hms", "device_error"):
+        rows = (data.get(part) or {}).get("en")
+        for row in rows if isinstance(rows, list) else ():
+            text = " ".join(str(row.get("intro") or "").split())
+            if text:
+                out.setdefault(str(row.get("ecode") or "").upper(), text[:500])
+    return out
+
+
+ERROR_TEXT_RETRY = 600.0             # a code not found is looked for again after this long: OrcaSlicer may download the file only once it is connected
+_ERROR_TEXTS = {}                    # (model, code) -> (explanation, when it was looked up)
+
+
+def error_explanation(serial, code):
+    """What a code such as '0300-400C' means, in Bambu's own words, or "" when no file says. The file of the printer's own model comes first (named by the
+    first three characters of the serial number); the other models' files stand in for it, as a code means the same on all of them."""
+    model, key = str(serial or "")[:3].upper(), str(code or "").replace("-", "").upper()
+    if not key:
+        return ""
+    known = _ERROR_TEXTS.get((model, key))
+    if known and (known[0] or time.time() - known[1] < ERROR_TEXT_RETRY):
+        return known[0]
+    text = ""
+    try:
+        names = [f"hms_en_{m}.json" for m in (model, "039", "20P", "093", "094", "22E", "239", "26A", "31B")]
+        dirs = error_text_dirs()
+        for path in dict.fromkeys(os.path.join(d, n) for n in names for d in dirs):
+            if not os.path.isfile(path):
+                continue
+            try:
+                text = read_error_texts(path).get(key, "")
+            except Exception:            # (half written, or not laid out as expected: the next one)
+                continue
+            if text:
+                break
+    except Exception:                    # an explanation is an extra: the status must go out without it
+        text = ""
+    _ERROR_TEXTS[(model, key)] = (text, time.time())
+    return text
+
+
+def error_explanations(serial, codes):
+    """{code: explanation} for the codes that have one."""
+    return {c: t for c, t in ((c, error_explanation(serial, c)) for c in codes if c) if t}
+
+
 class MqttError(Exception):
     pass
 
@@ -2261,6 +2334,7 @@ class LiveFeed(threading.Thread):
                 return None
         state = LIVE_STATES.get(str(r.get("gcode_state", "")).upper()) if r.get("gcode_state") else None
         stage = num("stg_cur", -1)
+        error_text, hms = error_code_text(num("print_error", 0)), hms_entries(r.get("hms"))
         absent = NO_FANS.get(str(self.cfg.get("serial", ""))[:3], ())          # fans this model does not have: no value for them
         return {"cmd": "live_status", "link": "online", "state": state or "unknown",
                 "layer": num("layer_num", -1), "total": num("total_layer_num", 0), "percent": num("mc_percent", -1),
@@ -2284,8 +2358,8 @@ class LiveFeed(threading.Thread):
                 "fan_chamber_raw": None if "chamber" in absent else raw("big_fan2_speed"), "fans_absent": list(absent),
                 "fan_scale": 255 if exact else 15,           # what the raw numbers count to
                 "stage": stage, "stage_text": "" if stage in (-1, 0, 255) else STAGES.get(stage, f"stage {stage}"),
-                "error": num("print_error", 0), "error_text": error_code_text(num("print_error", 0)),
-                "hms": hms_entries(r.get("hms")), "fault": FAULT_STAGES.get(stage, ""),
+                "error": num("print_error", 0), "error_text": error_text,
+                "hms": hms, "explain": error_explanations(self.cfg.get("serial", ""), [error_text] + [h["code"] for h in hms]), "fault": FAULT_STAGES.get(stage, ""),
                 "airduct": AIRDUCT_MODES.get(self.duct["mode"]), "fan_right": self.duct["right"],
                 "fan_labels": fan_labels(self.cfg.get("serial", ""), AIRDUCT_MODES.get(self.duct["mode"])),
                 "speed_level": num("spd_lvl", 0), "speed_mag": num("spd_mag", 0),

@@ -107,10 +107,10 @@ with sync_playwright() as p:
     base = dict(cmd='live_status', link='online', state='running', layer=12, total=50, percent=30, remaining_min=3, job='Tubs', task='77', stage=0, error=0,
                 error_text='', hms=[], fault='', speed_pct=100, speed_name='Standard', speed_level=2, speed_mag=100)
     send = lambda **kw: (ev("s=>PlaybackApp.onHostMessage(s)", dict(base, **kw)), pg.wait_for_timeout(150))
-    alarm = lambda: ev("()=>({hidden:document.getElementById('alarm').hidden, head:document.getElementById('aHead').textContent, lines:document.getElementById('aLines').textContent, codes:document.getElementById('aCodes').textContent, badge:document.getElementById('liveBadge').textContent, cls:document.getElementById('liveBadge').className})")
+    alarm = lambda: ev("()=>({hidden:document.getElementById('alarm').hidden, head:document.getElementById('aHead').textContent, lines:document.getElementById('aLines').textContent, codes:document.getElementById('aCodes').textContent, why:document.getElementById('aWhy').hidden ? '' : document.getElementById('aWhy').textContent, badge:document.getElementById('liveBadge').textContent, cls:document.getElementById('liveBadge').className})")
     send(); assert alarm()['hidden'] is True, 'a healthy print has no overlay'
     send(error=0x0300400C, error_text='0300-400C')
-    a = alarm(); assert not a['hidden'] and a['head'] == 'Printer error' and '0300-400C' in a['codes'] and 'Tubs' in a['lines'] and 'layer 12 of 50' in a['lines'], a
+    a = alarm(); assert not a['hidden'] and a['head'] == 'The print was cancelled' and '0300-400C' in a['codes'] and 'Tubs' in a['lines'] and 'layer 12 of 50' in a['lines'], a
     assert 'ERROR 0300-400C' in a['badge'] and 'bad' in a['cls'], ('the badge says ERROR too', a)
     box = ev("()=>{const s=document.getElementById('stage').getBoundingClientRect(), a=document.getElementById('alarm').getBoundingClientRect(), c=document.querySelector('#alarm .aCard').getBoundingClientRect(); return {s:[s.left,s.top,s.width,s.height], a:[a.left,a.top,a.width,a.height], c:[c.left,c.top,c.width,c.height]}}")
     assert all(abs(x - y) < 1.5 for x, y in zip(box['s'], box['a'])), ('the overlay covers the whole view', box)
@@ -120,6 +120,23 @@ with sync_playwright() as p:
     top = ev("()=>{const e=document.elementFromPoint(200,520); return e && (e.id || e.className || e.tagName)}")
     assert top == 'gl', ('the view behind it can still be turned: the overlay lets clicks through outside its card', top)
     pg.screenshot(path='shots/alarm_page.png')
+    # in words: what the plugin found for the code is the big text, the code is small under it, and the badge has the start of it
+    words = 'The cutter is stuck. Please make sure the cutter handle is out and check the filament sensor cable connection.'
+    send(error=0x0300800B, error_text='0300-800B', explain={'0300-800B': words}); a = alarm()
+    assert a['head'] == 'Printer error' and a['why'] == words and a['codes'] == 'Code 0300-800B' and 'ERROR: The cutter is stuck' in a['badge'], a
+    card = ev("()=>{const e=document.getElementById('pState'); return [e.textContent, e.title]}")
+    assert card[0] == 'Printing \u00b7 The cutter is stuck' and words in card[1] and '0x' not in card[0] + card[1], ('the printer card says it in words too', card)
+    size = ev("()=>['aWhy','aLines','aCodes'].map(i=>parseFloat(getComputedStyle(document.getElementById(i)).fontSize))")
+    assert size[0] > size[1] > size[2], ('the explanation is the biggest, the code the smallest', size)
+    t = ev("()=>document.getElementById('liveBadge').title"); assert words in t and '0300-800B' in t, t
+    assert words in ev("()=>PlaybackApp.reportText()"), 'and the problem report has it'
+    pg.screenshot(path='shots/alarm_words_page.png')
+    many = {f'0700-2000-0002-000{i}': f'Problem {i}: ' + 'a long explanation of it. ' * 12 for i in range(1, 8)}
+    send(state='paused', hms=[{'code': c, 'level': 2} for c in many], explain=many)
+    fit = ev("()=>{const s=document.getElementById('stage').getBoundingClientRect(), d=document.getElementById('aDismiss').getBoundingClientRect(), h=document.getElementById('aHead').getBoundingClientRect(); return [h.top >= s.top, d.bottom <= s.bottom]}")
+    assert fit == [True, True], ('with many long ones the headline and Dismiss are still in view', fit)
+    send(error=0x0700FFFE, error_text='0700-FFFE'); a = alarm(); assert 'No explanation found' in a['why'] and 'ERROR 0700-FFFE' in a['badge'], a
+    send(error=0x0300400C, error_text='0300-400C')
     # same error again: stays up; Dismiss hides it for that error only
     send(error=0x0300400C, error_text='0300-400C', layer=13, percent=31); assert alarm()['hidden'] is False, 'it stays while the printer says so'
     pg.click('#aDismiss'); pg.wait_for_timeout(150); a = alarm(); assert a['hidden'] is True and 'ERROR' in a['badge'], ('dismissed, the badge still says ERROR', a)
@@ -128,7 +145,7 @@ with sync_playwright() as p:
     send(); a = alarm(); assert a['hidden'] is True and 'ERROR' not in a['badge'], ('it goes when the printer says it is fine', a)
     send(error=0x0300400C, error_text='0300-400C'); assert alarm()['hidden'] is False, 'after it cleared, the same error is news again'
     # the other kinds
-    send(state='failed'); a = alarm(); assert not a['hidden'] and a['head'] == 'The print failed', a
+    send(state='failed'); a = alarm(); assert not a['hidden'] and a['head'] == 'The print failed' and 'did not say why' in a['why'], a
     send(state='paused', stage=6, fault='Filament ran out'); a = alarm(); assert not a['hidden'] and a['head'] == 'Filament ran out' and 'waiting for you' in a['lines'], a
     send(state='paused', hms=[{'code': '0700-2000-0002-0001', 'level': 2}]); a = alarm(); assert not a['hidden'] and 'HMS 0700-2000-0002-0001' in a['codes'], a
     send(hms=[{'code': '0500-0100-0002-000B', 'level': 2}]); a = alarm()

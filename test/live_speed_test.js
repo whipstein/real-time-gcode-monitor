@@ -66,7 +66,7 @@ console.log('changing filament holds the clock to the change: ok');
   assert.strictEqual(C.liveAlarm(run), null, 'a healthy print: no alarm');
   assert.strictEqual(C.liveAlarm(null), null); assert.strictEqual(C.liveAlarm({ state: 'unknown' }), null);
   const e = C.liveAlarm(Object.assign({}, run, { error: 0x0300400C, error_text: '0300-400C' }));
-  assert.ok(e && e.title === 'Printer error' && e.codes[0] === '0300-400C' && !e.stopped, JSON.stringify(e));
+  assert.ok(e && e.title === 'The print was cancelled' && e.codes[0] === '0300-400C' && !e.stopped, JSON.stringify(e));
   assert.ok(e.lines.join(' ').includes('Tubs') && e.lines.join(' ').includes('layer 12 of 105') && e.lines.join(' ').includes('34%'), 'it says which print and where');
   const p = C.liveAlarm(Object.assign({}, run, { state: 'paused', error: 5, error_text: '0000-0005' }));
   assert.ok(p.stopped && p.lines.join(' ').includes('paused'), 'a paused print with an error says the printer is waiting');
@@ -76,6 +76,26 @@ console.log('changing filament holds the clock to the change: ok');
   assert.strictEqual(fa.title, 'Filament ran out', 'a fault stage names the problem in the title');
   const h2 = C.liveAlarm(Object.assign({}, run, { state: 'paused', hms: [{ code: '0700-2000-0002-0001', level: 2 }] })), h1 = C.liveAlarm(Object.assign({}, run, { hms: [{ code: '0C00-0300-0001-0007', level: 1 }] }));
   assert.ok(h2 && h2.codes.includes('HMS 0700-2000-0002-0001') && h1 && h1.codes.includes('HMS 0C00-0300-0001-0007'), 'a fatal HMS message is an alarm; a warning when the printer stopped for it');
+  // what it says: Bambu's words for each code, said once; a code without them is still told apart by the part of the printer it is about
+  const words = { '0300-800B': 'The cutter is stuck. Please make sure the cutter handle is out.', '0700-2000-0002-0001': 'AMS A Slot 1 filament has run out. Please insert a new filament.' };
+  const w = C.liveAlarm(Object.assign({}, run, { state: 'paused', error: 0x0300800B, error_text: '0300-800B', hms: [{ code: '0700-2000-0002-0001', level: 2 }], explain: words }));
+  assert.deepStrictEqual(w.why, [words['0300-800B'], words['0700-2000-0002-0001']]); assert.strictEqual(w.title, 'Printer error');
+  assert.strictEqual(w.brief, 'The cutter is stuck', 'the badge gets the first sentence'); assert.deepStrictEqual(w.codes, ['0300-800B', 'HMS 0700-2000-0002-0001'], 'the codes are still there');
+  const twice = C.liveAlarm(Object.assign({}, run, { state: 'paused', error: 1, error_text: '0700-8011', hms: [{ code: '0700-2000-0002-0001', level: 2 }], explain: { '0700-8011': 'Same words.', '0700-2000-0002-0001': 'Same words.' } }));
+  assert.deepStrictEqual(twice.why, ['Same words.'], 'the same words once');
+  const un = C.liveAlarm(Object.assign({}, run, { error: 1, error_text: '0700-FFFE', explain: {} }));
+  assert.ok(un.why.length === 1 && /No explanation found.*the AMS/.test(un.why[0]) && un.brief === '', JSON.stringify(un));
+  assert.deepStrictEqual(f.why, ['The printer did not say why.'], 'a failed print without a code says so'); assert.deepStrictEqual(fa.why, [], 'a fault stage is its own explanation');
+  const long = C.liveAlarm(Object.assign({}, run, { error: 1, error_text: '0300-0001', explain: { '0300-0001': 'The heatbed leveling data is abnormal and this sentence goes on for much longer than a badge has room for.' } }));
+  assert.ok(long.brief.length <= 60 && /\w\u2026$/.test(long.brief) && long.why[0].endsWith('room for.'), long.brief);
+  assert.strictEqual(C.liveAlarm(Object.assign({}, run, { error: 1, error_text: '0300-0001', explain: { '0300-0001': 'No full stop' } })).brief, 'No full stop');
+  assert.deepStrictEqual(C.liveNotices(Object.assign({}, run, { hms: [{ code: '0500-0100-0002-000B', level: 2 }], explain: { '0500-0100-0002-000B': 'Why.' } })), ['HMS 0500-0100-0002-000B (warning): Why.']);
+  // the printer card's line: never the bare number when there are words for it
+  assert.deepStrictEqual(C.errorWords(run, 'Printing'), { text: 'Printing', tip: 'Printing' });
+  const cut = C.errorWords(Object.assign({}, run, { error: 0x0300800B, error_text: '0300-800B', explain: words }), 'Paused');
+  assert.strictEqual(cut.text, 'Paused \u00b7 The cutter is stuck'); assert.ok(cut.tip.includes(words['0300-800B']) && cut.tip.includes('Code 0300-800B'), cut.tip);
+  for (const state of ['failed', 'idle', 'finished']) assert.strictEqual(C.errorWords(Object.assign({}, run, { state, error: 0x0300400C, error_text: '0300-400C' }), 'Idle').text, 'Print cancelled', state);
+  assert.strictEqual(C.errorWords(Object.assign({}, run, { error: 0x0300FFFF, error_text: '0300-FFFF' }), 'Printing').text, 'Printing \u00b7 error 0300-FFFF');
   // Matt's X2D: a warning kept up while it prints on, which its own screen does not raise, is no alarm, but a notice
   const x2d = Object.assign({}, run, { hms: [{ code: '0500-0100-0002-000B', level: 2 }] });
   assert.strictEqual(C.liveAlarm(x2d), null, 'a warning while the print goes on is not an alarm');
