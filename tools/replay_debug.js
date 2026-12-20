@@ -69,6 +69,7 @@ function replay(recs, job, opts) {
   for (const r of recs) {
     if (r.k === 'live') { if (r.on) { trk = K.liveTracker(); clk = []; evSeen = 0; win = null; rate = 0; link = 'connecting'; coasted = false; coastRate = 0; coastedS = 0; } else { link = 'off'; win = null; rate = 0; } }
     else if (r.k === 'ev' && r.what === 'tracker reset') { trk = K.liveTracker(); clk = []; evSeen = 0; }
+    else if (r.k === 'ev' && r.what === 'tracker back') { trk.k = r.pace; trk.slow = r.slow; }      // a printer picked again: its pace goes on from where it was
     else if (r.k === 'ev' && r.what === 'away') {
       advance(r.t); paused = true; out.away++;
       // as the tab does: printing normally and heard from, the printer will go on

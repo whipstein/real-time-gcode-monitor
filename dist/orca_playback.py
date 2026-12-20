@@ -5425,15 +5425,25 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
     clearTimeout(leaveTimer); leaveTimer = 0; leaveSimT = null;
     noteStop('the focus went elsewhere for ' + ((performance.now() - blurAt) / 1000).toFixed(1) + ' s and came back: ignored');
   }
+  /* what the clock goes on from when the printer is out of sight (the tab left, or another printer picked): where it is now and the rate it runs at; null when
+     the printer is not printing normally or has not been heard from */
+  function coastFrom() {
+    const running = live.on && live.st && live.st.state === 'running';
+    if (running && live.win && live.rate > 0 && live.link === 'online' && liveFresh()) return { t: simT, rate: live.rate };
+    if (running && live.coasted && live.coastRate > 0 && live.coastedS < COAST_CHAIN_S) return { t: simT, rate: live.coastRate };       // away again before any report since coming back: the clock was put where the printer probably is, and it goes on from there
+    return null;
+  }
+  function coastOn(t, rate, s) {                             // back after s seconds: the clock goes where the printer probably is by now, until its first report says
+    simT = C.liveCoast(live.trk, t, s, rate, job.total);
+    live.win = null; live.rate = 0; live.coasted = true; live.coastRate = rate; live.coastedS += s; updateScene(true); updateHud();
+    return simT;
+  }
   function onLeave(why) {
     if (away) return;
     if (leaveTimer) { clearTimeout(leaveTimer); leaveTimer = 0; leaveSimT = null; }
     away = true; awayAt = performance.now();
     // printing normally and heard from: the printer will go on while the tab is away, and the clock is put where it probably is on return
-    const running = live.on && live.st && live.st.state === 'running';
-    if (running && live.win && live.rate > 0 && live.link === 'online' && liveFresh()) live.coast = { t: simT, rate: live.rate };
-    else if (running && live.coasted && live.coastRate > 0 && live.coastedS < COAST_CHAIN_S) live.coast = { t: simT, rate: live.coastRate };       // away again before any report since coming back: the clock was put where the printer probably is, and it goes on from there
-    else live.coast = null;
+    live.coast = coastFrom();
     learnFlush('away');                                        // before the recording's away note: nothing is written after it while the tab is out of view
     if (dbg.on) dbgWrite({ k: 'ev', t: dbgT(), what: 'away', why: why || '' });
     if (playing && prefs.pauseOnLeave !== false) setPlaying(false, 'you left the tab (' + (why || 'unknown') + ')');
@@ -5448,8 +5458,7 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
     const now = performance.now();
     let coasted;
     if (live.on && live.coast && job) {                            // the printer went on printing: the clock moves on by the time away, at the pace it has had over the last minutes; the first report says which layer and percent it is in
-      simT = coasted = C.liveCoast(live.trk, live.coast.t, (now - awayAt) / 1000, live.coast.rate, job.total);
-      live.win = null; live.rate = 0; live.coasted = true; live.coastRate = live.coast.rate; live.coastedS += (now - awayAt) / 1000; updateScene(true); updateHud();
+      coasted = coastOn(live.coast.t, live.coast.rate, (now - awayAt) / 1000);
     }
     live.coast = null;
     if (dbg.on) dbgWrite({ k: 'ev', t: dbgT(), what: 'back', why: why || '', gap: dbgR((now - awayAt) / 1000), coast: coasted === undefined ? undefined : dbgR(coasted) });
@@ -5506,6 +5515,19 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
      was from the printer each time the layer or percent moved on (the printer was at a known place then; the clock's history says where the replay was). */
   const MON_KEEP_S = 600;
   function liveTrackerReset() { learnFlush('tracker reset'); if (dbg.on) dbgWrite({ k: 'ev', t: dbgT(), what: 'tracker reset' }); const diag = live.trk && live.trk.tm && live.trk.tm.diag; live.trk = C.liveTracker(); if (diag) live.trk.tm.diag = diag; live.lastState = ''; live.flushAt = performance.now(); live.clk = []; live.mult = []; live.errs = []; live.evSeen = 0; }
+  /* Another printer is picked: what was found about how this one prints (the pace, the trace, how far off the replay was) is kept with its print, and
+     goes on from there when it is picked again, as after leaving the tab. It belongs to the print it was measured on: with another one it starts anew. */
+  function trackerKeep() {
+    if (!live.on || !job || live.trkJob !== job || !live.trk.reports) return null;
+    return { job, trk: live.trk, clk: live.clk, mult: live.mult, errs: live.errs, evSeen: live.evSeen, at: performance.now(), coast: coastFrom(), coastedS: live.coastedS };
+  }
+  function trackerBack(m) {
+    if (!m || m.job !== job || !live.on) return;
+    live.trk = m.trk; live.trkJob = job; live.clk = m.clk; live.mult = m.mult; live.errs = m.errs; live.evSeen = m.evSeen;
+    C.liveRebase(live.trk);                                  // (the print may have been timed again meanwhile)
+    if (dbg.on) dbgWrite({ k: 'ev', t: dbgT(), what: 'tracker back', pace: live.trk.k, slow: live.trk.slow });
+    if (m.coast) { live.coastedS = m.coastedS; coastOn(simT, m.coast.rate, (performance.now() - m.at) / 1000); }      // (from where it was left, in the print as it is timed now)
+  }
   function liveMonitorNote(st) {
     const wall = live.at / 1000, ev = live.trk.event;
     if (ev.seq !== live.evSeen) {
@@ -6157,10 +6179,10 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
     viewMark(null);
     place(target, new THREE.Vector3(v.dir[0], v.dir[1], v.dir[2]).normalize().multiplyScalar(v.k * f.d));
   }
-  function heldKeep(id) {                                // the print on screen is this printer's: keep it for when it is picked again
+  function heldKeep(id, mon) {                           // the print on screen is this printer's: keep it for when it is picked again
     if (!job || !id) return;
     const meta = Object.assign({}, currentMeta); delete meta.keepTime; delete meta.keepFrac; delete meta.keepView;
-    held.delete(id); held.set(id, { job, text: gcodeText, meta, stamp: loadedStamp, t: simT });
+    held.delete(id); held.set(id, { job, text: gcodeText, meta, stamp: loadedStamp, t: simT, mon });
     while (held.size > HELD_MAX) held.delete(held.keys().next().value);      // (the one left longest ago goes)
   }
   function heldPrune() {                                 // printers that were removed
@@ -6170,7 +6192,7 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
   /* another printer: what was learned on the old one goes to the old one; Live and the camera follow the new one; the print is timed with what the
      new one has taught, and the Cam view is where its camera is */
   async function onPrinterChanged(old) {
-    const wasLive = live.on, wasCam = pip.on, id = printerId(), gen = ++switchGen;
+    const wasLive = live.on, wasCam = pip.on, id = printerId(), gen = ++switchGen, mon = trackerKeep();
     live.pfx = old; learnFlush('printer changed');
     live.pfx = id;
     if (wasLive) { live.on = false; $('liveBtn').classList.remove('on'); live.link = 'off'; }      // (the plugin has stopped the old printer's feeds)
@@ -6178,7 +6200,7 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
     const left = viewNow();
     if (left) { prefs.viewBy = Object.assign({}, prefs.viewBy && typeof prefs.viewBy === 'object' ? prefs.viewBy : {}, { [old]: left }); savePrefs(); }
     const back = held.get(id), mine = prefs.viewBy && prefs.viewBy[id];
-    heldKeep(old); held.delete(id);
+    heldKeep(old, mon); held.delete(id);
     live.pickKey = '';
     if (back) {                                          // its print is still here: back on screen as it was left, nothing read again
       if (incoming) { if (incoming.ctl) incoming.ctl.abort(); incoming = null; }      // (a G-code still coming was for the printer left)
@@ -6198,7 +6220,7 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
     retimeJob(); renderLearn(); syncCamUI();
     if (camV.on && !mine) { if (camViewOk()) camViewReset(); else frame(startView()); }      // (where the new printer's camera is)
     const s = live.settings;
-    if (wasLive && s.host && s.serial && s.has_code) liveSet(true);
+    if (wasLive && s.host && s.serial && s.has_code) { liveSet(true); if (back) trackerBack(back.mon); }
     if (wasCam && s.host && s.has_code) send({ cmd: 'camera_start' });
     renderLiveBadge();
     toast('Following ' + printerName());
