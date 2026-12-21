@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Model shadow: a print made of one very detailed part (over 1.2 million triangles, a spool, say) now gets its ghost, thinned, and the ghost is kept with the slice. Before, it was refused as too many triangles and nothing was kept, so the ghost was missing even when the print was viewed straight after sending it.
 - Switching printers: the replay speed readings on the printer card (the learned pace, the error, the trace) go on from where they were when a printer is picked again, instead of starting from nothing at every switch, and the replay moves on by the time the other printer was shown. Another print still starts anew
 - Printer errors are explained: the red overlay says what is wrong and what to do about it, in Bambu Lab's own words, with the code small under it. The badge at the top and the printer card say it in short instead of showing a number (the card said, for example, `error 0x300400C`), and a print somebody stopped is called cancelled. The explanations come from the files OrcaSlicer keeps on the computer for each printer model
 - Live: the clock waits while the printer gets ready (heating the bed or chamber, cleaning the nozzle, loading filament, levelling), instead of counting down through it on a guess of how long it takes. Until layer 1 begins, the time left is that of the printing itself ("after setup"), held still. The clock also waits when the printer stops for such a thing in the middle of a print

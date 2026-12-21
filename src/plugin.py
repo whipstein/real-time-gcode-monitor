@@ -3966,7 +3966,9 @@ def _numpy_world(np, raw, frame):
     return verts_out, tris_out
 
 
-SIMPLIFY_READ_MAX = 1_200_000          # most triangles of different meshes read to make a lighter shadow of a model that has too many (see Project.simplify)
+SIMPLIFY_READ_MAX = 5_000_000          # most triangles of different meshes read to make a lighter shadow of a model that has too many (see Project.simplify).
+                                       # Thinning 1.2 million takes about 0.6 s in OrcaSlicer's Python; it stops at READ_BUDGET_S like the reading does
+                                       # (the limit was 1.2 million, and one 1,207,624-triangle spool got no shadow and nothing saved)
 SIMPLIFY_SAMPLES = 16                  # vertices and triangles compared to tell a copy of a mesh from another mesh of the same size
 
 
@@ -4005,9 +4007,10 @@ def _cluster(verts, tris, lo, cell):
     return out_v, out_t
 
 
-def _simplify(raw, keep):
+def _simplify(raw, keep, deadline=None):
     """The mesh `raw` (flat vertices, flat triangle indices) with at most about `keep` triangles: vertices merged on a grid whose cell is made
-    coarser until it fits. Meant for a faint shadow, where fine detail does not show. Unchanged when it has no more than `keep`."""
+    coarser until it fits. Meant for a faint shadow, where fine detail does not show. Unchanged when it has no more than `keep`. Past
+    `deadline` (a time.time()) it gives up with ReadTooLong, as the reading does: OrcaSlicer is waiting."""
     verts, tris = raw
     if hasattr(verts, "reshape"):                                 # numpy arrays
         verts, tris = verts.reshape(-1).tolist(), tris.reshape(-1).tolist()
@@ -4017,6 +4020,8 @@ def _simplify(raw, keep):
     lo, size = box[0], max(box[1][k] - box[0][k] for k in range(3)) or 1.0
     cell, out = size / max(4.0, math.sqrt(keep)), None
     for _ in range(10):
+        if deadline is not None and time.time() > deadline:
+            raise ReadTooLong()
         out = _cluster(verts, tris, lo, cell)
         if len(out[1]) // 3 <= keep:
             break
@@ -4287,7 +4292,7 @@ class Project:
         for _ in range(5):
             made, after = [], 0
             for kind in distinct:
-                raw = _simplify(self._raw(kind[0]), max(100, int(kind[0]["triangles"] * ratio)))
+                raw = _simplify(self._raw(kind[0]), max(100, int(kind[0]["triangles"] * ratio)), self.deadline)
                 made.append(raw)
                 after += (len(raw[1]) // 3) * sum(places[id(rec)] for rec in kind)
             if after <= cap:

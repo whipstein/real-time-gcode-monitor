@@ -161,14 +161,14 @@ assert READS['meshes'] == 1, ('the mesh of a part is fetched once however many i
 print('20 instances of one part: its mesh is fetched once: ok')
 
 # ---------------------------------------------------------------- 4. a huge object elsewhere is never read, and does not stop the shadow
-huge = Obj([Vol(Mesh(*box(-50, -50, 0, 50, 50, 40), pretend_triangles=2_500_000))], [Inst(offset=(BED * 1.2 + 128, 128, 0))], 'huge')
+huge = Obj([Vol(Mesh(*box(-50, -50, 0, 50, 50, 40), pretend_triangles=6_000_000))], [Inst(offset=(BED * 1.2 + 128, 128, 0))], 'huge')      # (over SIMPLIFY_READ_MAX)
 model, truth = plates_model(1, 3, extra=[huge])
 reset(); res, why = ask(model, truth[0])
 assert why is None and set(res['name'].split(', ')) == set(truth[0]), why
-assert READS['vertex'] == 3 * 8, 'the 2.5 million triangle object on the next plate was not read'
+assert READS['vertex'] == 3 * 8, 'the 6 million triangle object on the next plate was not read'
 res, why = mod.build_model_mesh(Model([huge]), target_for(100, 100, 40), None)
-assert res is None and 'too many' in why and '2,500,000' in why, why
-print('2.5 million triangles on another plate: not read, no obstacle; as the print itself: said to be too many: ok')
+assert res is None and 'too many' in why and '6,000,000' in why, why
+print('6 million triangles on another plate: not read, no obstacle; as the print itself: said to be too many: ok')
 
 # ---------------------------------------------------------------- 4b. a plate of many dense parts: too many triangles to draw, so they are thinned
 def sphere(rings, segs, r=6.8, bump=0.0):
@@ -343,6 +343,45 @@ assert 'kept 12 instance(s)' in mod._SENT_LOG['line'], mod._SENT_LOG
 out = ask_page(other, 'c', truth[1], '1700000000012', of=model)
 assert out[0]['cmd'] == 'model_begin' and out[0]['saved'] is True and set(out[0]['name'].split(', ')) == set(truth[1]), out[0]
 print('a small project is kept whole when the print is sent, and the plate that printed is found in it: ok')
+
+# one part with more triangles than were once read to thin (Matt's "Spool B": one mesh of 1,207,624 triangles in a project of 1.9 million): before, the
+# shadow said "too many" and nothing was kept with the slice, so the ghost was gone once another project was opened. Thinning that many takes about
+# 0.6 s in OrcaSlicer's Python, so it is read and thinned now, and what was drawn is kept with the slice.
+big_v, big_t = sphere(790, 792, r=60.0)                                       # 1,251,360 triangles
+assert mod.SIMPLIFY_READ_MAX >= 1_207_624 < len(big_t) <= mod.SIMPLIFY_READ_MAX and len(big_t) > mod.MODEL_MAX_TRIANGLES, len(big_t)
+spool = Model([Obj([Vol(Mesh(big_v, big_t))], [Inst(offset=(100, 100, 0))], 'spool'),
+               Obj([Vol(Mesh(*box(-10, -10, 0, 10, 10, 5)))], [Inst(offset=(200, 40, 0))], 'coupon')])
+saved_budget = mod.READ_BUDGET_S; mod.READ_BUDGET_S = 600.0                  # (the time limit has its own check below: a busy computer must not fail this one)
+out = ask_page(spool, 'sp', ['spool'], '1700000000031')
+mod.READ_BUDGET_S = saved_budget
+assert out[0]['cmd'] == 'model_begin', ('the big part is drawn, thinned', out[0])
+assert 0 < out[0]['triangles'] <= mod.MODEL_MAX_TRIANGLES, out[0]['triangles']
+assert 'thinned for the shadow: 1,251,360 triangles drawn as' in ' '.join(mod._MATCH_LOG['lines']), mod._MATCH_LOG['lines']
+kept = mod.load_project('1700000000031')
+assert kept and kept['source'] == 'matched' and [i['name'] for i in kept['instances']] == ['spool'], ('kept with the slice', kept and kept['source'])
+assert sum(len(t) // 3 for i in kept['instances'] for _, t in i['parts']) == out[0]['triangles'], 'what is kept is what was drawn (thinned)'
+out = ask_page(other, 'sp2', ['spool'], '1700000000031', of=spool)           # another project open now: the kept copy serves
+assert out[0]['cmd'] == 'model_begin' and out[0]['saved'] is True, out[0]
+# thinning stops when the time is up, as the reading does (OrcaSlicer is kept waiting): each pass of it looks at the clock
+try:
+    mod._simplify(([c for p in big_v[:3000] for c in p], [i for tri in big_t[:3000] for i in tri]), 100, deadline=0.0)
+    assert False, 'thinning past its deadline goes on'
+except mod.ReadTooLong:
+    pass
+real_cluster, real_time = mod._cluster, mod.time
+jump = [0.0]
+class LateClock:                                                              # the clock jumps an hour on at the first thinning pass
+    def __getattr__(self, name): return getattr(real_time, name)
+    def time(self): return real_time.time() + jump[0]
+def no_gain(v, t, lo, cell):                                                  # (a pass that removes nothing, so another is needed)
+    jump[0] = 3600.0; return v, t
+mod._cluster, mod.time = no_gain, LateClock()
+try:
+    res, why = mod.build_model_mesh(spool, target_for(*union_dims(['spool'], spool)[0], cx=100, cy=100), [BED, BED])
+finally:
+    mod._cluster, mod.time = real_cluster, real_time
+assert res is None and 'took more than' in why, ('the project\'s own time limit stops the thinning', why)
+print('one part of 1.25 million triangles (over the old limit of 1.2 million): thinned, drawn and kept with the slice; thinning stops at the time limit: ok')
 
 big = Model(model.objects() + [Obj([Vol(Mesh(*box(-5, -5, 0, 5, 5, 5), pretend_triangles=300_000))], [Inst(offset=(10, 10, 0))], 'dense')])
 reset(); sent(big, '1700000000013')
