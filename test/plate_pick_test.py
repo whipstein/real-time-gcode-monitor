@@ -200,8 +200,12 @@ assert res['found'] and res['misfit'] is False and res['recheck'] is True and no
 bare = capture('Job', plate_gcode(23, 33, markers=False))
 res, got = pick(-1, -1, state='prepare')
 assert res['stamp'] == 'k' + bare['id'] and res['recheck'] is False, 'a slice with no timeline can never be checked: no use in looking again'
+reset(); z = capture('Job', plate_gcode(23, 60))
+res, got = pick(0, 0)                    # a printer's first seconds of a print: 0% done and 0 min left, before it has worked its time out
+assert res['found'] and res['stamp'] == 'k' + z['id'] and res['misfit'] is False and res['recheck'] is True and not searched(got), \
+    ('0% and 0 min left is not known yet: the slice is shown at once, not looked for on the printer, and looked at again later', res, got)
 reset(); old = capture('Job', plate_gcode(23, 60)); mod._IMPORT_LOG.clear()
-print('a slice that fits the printer\'s numbers, at any speed, is shown without a search: ok')
+print('a slice that fits the printer\'s numbers, at any speed, is shown without a search (and 0% with 0 min left is not a time yet): ok')
 
 # no plate file is known: the slice is not the print (its time is not the printer's), so nothing is shown rather than it (build 84; it was
 # shown before and said not to fit)

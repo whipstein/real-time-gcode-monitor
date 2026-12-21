@@ -25896,6 +25896,11 @@ class PlaybackPage(orca.pages.PagesPluginCapabilityBase):
 
     def pick_worker(self, job, total, have, file="", state="", pct=-1.0, remain=-1.0, speed=0.0, origin="", started=0.0, pid=""):
         dev = self.serial_of(pid) or self.active_serial()     # the printer the tab asked for (another may have been picked since it asked)
+        if pct <= 0 and remain <= 0:
+            # 0% done and 0 min left is not yet known, not a time: a printer says that for its first seconds, before it has worked the time
+            # out (Matt's A1, 21 Dec: 16 s of it). Taken as a time, it contradicted the slice just sent, and the G-code was fetched from
+            # the printer (about 45 s) instead. The tab asks again when the printer's numbers are in.
+            pct = remain = -1.0
         try:
             _LIVE_JOB.update(time=time.time(), job=job, file=file, total=total, fit="", origin=origin)
             note = {}
