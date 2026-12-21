@@ -94,7 +94,10 @@ with sync_playwright() as p:
 
     # ---- the other reasons are listed too, and the transport's own stops are not
     ev("()=>PlaybackApp.setPlaying(false)"); before = len(stops())
-    ev("t=>PlaybackApp.seek(t)", total - 0.2); ev("()=>PlaybackApp.setPlaying(true)"); pg.wait_for_timeout(600)
+    ev("t=>PlaybackApp.seek(t)", total - 0.2); ev("()=>PlaybackApp.setPlaying(true)")
+    # (waits for the play symbol to come back, not a fixed time: on a busy computer one frame of this test's software-drawn scene can take
+    #  longer than half a second, and the last 0.2 s of the print can need two frames. If playback never stops at the end, this times out.)
+    pg.wait_for_function("()=>!document.getElementById('playIco').innerHTML.includes('rect')", timeout=15000)
     assert not playing_now() and stops()[before:] == ['reached the end of the print'], stops()[before:]
     play_from(total * 0.3); before = len(stops())
     ev("()=>PlaybackApp.setPlaying(false)"); pg.wait_for_timeout(100); assert stops()[before:] == [], 'the pause button says nothing'
