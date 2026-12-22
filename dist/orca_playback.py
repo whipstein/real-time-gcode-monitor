@@ -3843,7 +3843,16 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
     if (!lineMat) {
       lineMat = shadedLineMaterial(); lineMatPartial = shadedLineMaterial(); lineMatGhost = shadedLineMaterial();
       thinMat = new THREE.LineBasicMaterial({ vertexColors: true });
-      for (const m of [lineMatGhost, thinMatGhost = new THREE.LineBasicMaterial({ vertexColors: true })]) { m.transparent = true; m.opacity = ghostLineAlpha(); m.depthWrite = false; }
+      /* The see-through supports (the ghost): drawn as the faded layers are (below), first only into the depth buffer (each has a twin for it,
+         see setLines) and then in colour where they are the nearest, each pixel once. Before, every line was blended in: dense supports (Matt's
+         tree supports, 133,569 lines still to come) piled up to nearly solid however low the Ghost's Opacity was, so the slider seemed to do
+         nothing. Their stencil value (2) is not the faded layers' (1), so neither turns the other away: each is drawn in one go, and a pixel the
+         other marked passes. (Not with bit masks: three.js clears the stencil with the last mask used, so a bit another mask kept out stayed set
+         into the next frame, and the faded layers turned themselves away everywhere.) */
+      for (const m of [lineMatGhost, thinMatGhost = new THREE.LineBasicMaterial({ vertexColors: true })]) {
+        m.transparent = true; m.opacity = ghostLineAlpha(); m.depthWrite = false;
+        m.stencilWrite = true; m.stencilRef = 2; m.stencilFunc = THREE.NotEqualStencilFunc; m.stencilZPass = THREE.ReplaceStencilOp;
+      }
       // the faded layers: drawn first only into the depth buffer, then in colour, see-through, where they are the nearest (see layersOpacity)
       lineMatFade = shadedLineMaterial(); thinMatFade = new THREE.LineBasicMaterial({ vertexColors: true });
       for (const m of [lineMatFade, thinMatFade]) {
@@ -4203,6 +4212,10 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
       o += step;
     }
     const obj = makeLines(pos, col, 0, bead, look === 'glass'); obj.visible = false; bedGroup.add(obj);
+    if (look === 'glass') {                              // its depth first (a child: shown and hidden with it, drawing as many lines, as it shares the geometry)
+      const depth = obj.userData.thin ? new THREE.LineSegments(obj.geometry, thinMatDepth) : new THREE.LineSegments2(obj.geometry, lineMatDepth);
+      depth.frustumCulled = false; depth.renderOrder = 1; obj.renderOrder = 2; obj.add(depth); obj.userData.depth = depth;
+    }
     obj.userData.c0 = Array.from(col.subarray(0, 3)); if (look === 'fade') obj.userData.fade = FADE;
     return obj;
   }
@@ -7620,7 +7633,9 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
                          _camView() { const cr = canvas.getBoundingClientRect(); return { on: camV.on, own: camV.own, enabled: controls.enabled, fov: camera.fov, aspect: camera.aspect, slides: camV.slides, canvas: [cr.width, cr.height], btn: $('vCam').classList.contains('on'), untouched: camViewUntouched(), outline: !!document.getElementById('camFrame') }; },
                          _past() { const cnt = (o) => (o ? (o.userData.thin ? o.geometry.drawRange.count / 2 : o.geometry.instanceCount) : 0),
                                          info = (o, wanted, shown) => ({ wanted: wanted, shown: shown, built: !!o, visible: !!(o && o.visible), count: cnt(o), c0: o ? o.userData.c0 : null, glass: !!(o && o.material.transparent), alpha: o ? o.material.opacity : null, writes: !!(o && o.material.depthWrite),
-                                                                                         res: o && o.material.resolution ? o.material.resolution.toArray() : null, lw: o && o.material.linewidth !== undefined ? o.material.linewidth : null });
+                                                                                         res: o && o.material.resolution ? o.material.resolution.toArray() : null, lw: o && o.material.linewidth !== undefined ? o.material.linewidth : null,
+                                                                                         order: o ? o.renderOrder : null, once: o ? (o.material.stencilWrite ? o.material.stencilRef : 0) : null,
+                                                                                         depth: o && o.userData.depth ? { order: o.userData.depth.renderOrder, colour: o.userData.depth.material.colorWrite, same: o.userData.depth.geometry === o.geometry, child: o.userData.depth.parent === o } : null });
                                    return { wanted: pastWanted(), shown: R.pastShown, total: R.shell ? R.shell.count : 0, visible: !!(R.past && R.past.visible), look: pastLook(), built: !!R.past, c0: R.past ? R.pastC0 : null, count: cnt(R.past), glass: !!(R.past && R.past.material.transparent),
                                             support: R.sup ? R.sup.count : 0, main: R.main && R.main.material.resolution ? { res: R.main.material.resolution.toArray(), lw: R.main.material.linewidth } : null, sup: info(R.pastSup, pastSupWanted(), R.pastSupShown), ahead: info(R.ahead, aheadWanted(), R.aheadShown) }; },
                          _lineZ(which) { const o = which === 'ahead' ? R.ahead : which === 'sup' ? R.pastSup : R.past; if (!o) return null;      // tests: the heights of the lines shown by an object

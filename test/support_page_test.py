@@ -232,6 +232,41 @@ with sync_playwright() as p:
     line = rep.split('still to come')[1].split('\n')[0]; assert 'support segments' in line and str(w0['sup']) in line, line
     assert 'support segments shown, see-through' in rep.split('supports with All Layers off')[1].split('\n')[0], 'the report counts the supports under the layer'
 
+    # ---- the ghost supports are one see-through body, not every line piled up (Matt, 22 Dec: dense tree supports looked nearly solid whatever
+    # the Ghost's Opacity, so the slider seemed to do nothing). Drawn first into the depth buffer, then once in colour where they are the nearest.
+    # And the layers faded by All Layers are still drawn beside them (each has its own stencil value: neither shuts the other out).
+    import io
+    from PIL import Image
+    ev("t=>PlaybackApp.loadText(t,{name:'Ledge again.gcode'})", gcode()); pg.wait_for_timeout(900)          # (a new print: no model ghost, only the lines)
+    ev("()=>PlaybackApp.setPrefs({layerOnly: false, layersOpacity: 0.3, shadow: true, pastLook: 'ghost', lines: 'fat', aa: 'ss2'})")       # (Matt's settings: supersampled, the page clears its own buffers)
+    t3 = ev("()=>{ const j = PlaybackApp.job, k = j.layers.findIndex((L) => L.z > 0.55); return j.t0[j.layers[k].first] + 0.01; }")
+    ev("t=>PlaybackApp.seek(t)", t3); pg.click('#vTop'); pg.wait_for_timeout(600)
+    a = ahead()
+    assert a['visible'] and a['shown'] > 0 and a['depth'] == {'order': 1, 'colour': False, 'same': True, 'child': True} and a['order'] == 2 and a['once'] == 2, \
+        ('the supports to come: their depth first (drawn before them, no colour, the same lines), then them, each pixel once', a)
+    box = ev("()=>{ const r = document.querySelector('canvas').getBoundingClientRect(); return {x: r.x, y: r.y, width: r.width, height: r.height}; }")
+    def shot(v=None, layers=None):
+        if v is not None: slide(v)
+        if layers is not None:                                                    # (drawn twice: a stencil left over from one frame shows in the next)
+            ev("v=>PlaybackApp.setPrefs({layersOpacity: v})", layers); ev("t=>PlaybackApp.seek(t)", t3); pg.wait_for_timeout(250); ev("t=>PlaybackApp.seek(t)", t3)
+        pg.wait_for_timeout(500); return Image.open(io.BytesIO(pg.screenshot(clip=box))).convert('RGB')
+    diff = lambda p, q: [sum(abs(a_ - b_) for a_, b_ in zip(x, y)) for x, y in zip(p.get_flattened_data(), q.get_flattened_data())]
+    none, solid, low = shot(0.0), shot(1.0), shot(0.1)
+    full = diff(solid, none); mask = [i for i, d in enumerate(full) if d > 60]
+    assert len(mask) > 300, ('the supports to come cover some of the view', len(mask))
+    part = diff(low, none)
+    seen = sum(part[i] for i in mask) / sum(full[i] for i in mask)
+    alpha = between(0.1, 0, ALPHA, 1)
+    assert seen < 2.5 * alpha, ('at Opacity 0.1 the supports show about as much as one see-through coat of them, not every layer of them piled up', round(seen, 3), round(alpha, 3))
+    assert seen > 0.3 * alpha, ('and they are there', round(seen, 3))
+    slide(0.22)
+    gone, faded = shot(layers=0.0), shot(layers=0.3)                              # (the supports to come are drawn in both, each frame)
+    below = sum(1 for d in diff(faded, gone) if d > 30)
+    assert below > 2000, ('the layers under the one printed, see-through (All Layers 0.3), are drawn with the ghost supports (about 6,000 pixels; a stencil\n'
+                          '    left over from the frame before shuts them out: about 400)', below)
+    print('the ghost supports: one see-through body (at 0.1 they show %.2f of solid, one coat is %.2f), and the faded layers are drawn beside them: ok' % (seen, alpha))
+    pg.click('#vIso'); ev("()=>PlaybackApp.setPrefs({aa: 'browser'})")
+
     # ---- a print without supports: nothing to draw, nothing changed
     ev("t=>PlaybackApp.loadText(t,{name:'Cyl test.gcode'})", BAMBU); pg.wait_for_timeout(900)
     ev("()=>PlaybackApp.setPrefs({layerOnly: true, shadow: true, pastLook: 'ghost'})"); ev("t=>PlaybackApp.seek(t)", ev("()=>PlaybackApp.job.total") * 0.6); pg.wait_for_timeout(200)

@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Ghost: the supports still to be printed follow the Ghost's Opacity slider again with dense supports (tree supports, say). Every one of their lines used to be blended in on top of the others, so they piled up to nearly solid at any opacity; they are now drawn as one see-through body, the way the model's ghost and the faded layers are.
 - Live: a print just sent from OrcaSlicer is shown at once again. In its first seconds a printer can say 0% done and 0 minutes left, before it has worked out the time; that was taken as a time that did not fit the slice, and the G-code was fetched from the printer instead (about 45 s).
 - Model shadow: a print made of one very detailed part (over 1.2 million triangles, a spool, say) now gets its ghost, thinned, and the ghost is kept with the slice. Before, it was refused as too many triangles and nothing was kept, so the ghost was missing even when the print was viewed straight after sending it.
 - Switching printers: the replay speed readings on the printer card (the learned pace, the error, the trace) go on from where they were when a printer is picked again, instead of starting from nothing at every switch, and the replay moves on by the time the other printer was shown. Another print still starts anew
