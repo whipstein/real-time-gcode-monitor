@@ -3631,7 +3631,8 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
     return tex;
   }
   function buildBed(bed) {
-    if (bedMesh) { bedGroup.remove(bedMesh); bedMesh.traverse(o => { if (o.geometry) o.geometry.dispose(); if (o.material) o.material.dispose(); }); }
+    if (bedMesh) { const u = bedMesh.userData; bedGroup.remove(bedMesh); bedMesh.traverse(o => { if (o.geometry) o.geometry.dispose(); if (o.material) o.material.dispose(); });
+                   u.top.map.dispose(); u.top.dispose(); u.under.dispose(); }          // (both plate looks: only one of them is on the plate)
     const w = bed.x1 - bed.x0, h = bed.y1 - bed.y0;
     const shape = new THREE.Shape(bed.poly.map(p => new THREE.Vector2(p[0], p[1])));
     const geo = new THREE.ShapeGeometry(shape);
@@ -3648,8 +3649,21 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
                                         new THREE.LineBasicMaterial({ color: 0x8a939c }));
     edge.position.z = 0.01;
     bedMesh = new THREE.Group(); bedMesh.add(slab, plate, edge);
+    // Seen from below, the solid bed would hide the whole print. There the plate turns to see-through glass, its grid still faintly
+    // on it, and the slab under it goes, so the bottom of the print shows through (bedUnder). Both sides drawn: from below it is the back.
+    bedMesh.userData = { plate, slab, top: mat, under: new THREE.MeshBasicMaterial({ map: mat.map, transparent: true, opacity: BED_UNDER_ALPHA, depthWrite: false, side: THREE.DoubleSide }) };
     bedGroup.add(bedMesh);
     beam.scale.set(w + 40, 1, 1);
+  }
+  const BED_UNDER_ALPHA = 0.25;                                 // how much of the plate is left when looking up through it
+  const bedLocal = new THREE.Vector3();
+  function bedUnder() {                                         // before each picture: is the camera under the plate? (true: it is see-through)
+    if (!bedMesh) return false;
+    const b = bedMesh.userData;
+    bedLocal.copy(camera.position); bedGroup.worldToLocal(bedLocal);
+    const under = bedLocal.z < b.plate.position.z;
+    b.plate.material = under ? b.under : b.top; b.slab.visible = !under;
+    return under;
   }
 
   /* ------------------------------------------------------------------ path buffers */
@@ -5324,6 +5338,7 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
   }
   function drawScene(q) {                                        // every picture of the 3D view is made here; q: 1 a frame being exported, 2 a saved picture
     const mode = aaMode();
+    bedUnder();
     softenUniform.value = { off: 0, width: 1, view: 2 }[softenMode()];
     renderer.getDrawingBufferSize(aaV2);
     const w = Math.max(1, Math.round(aaV2.x)), h = Math.max(1, Math.round(aaV2.y));
@@ -7651,6 +7666,7 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
                                               depth: { visible: R.mainDepth.visible, colour: R.mainDepth.material.colorWrite, order: R.mainDepth.renderOrder, same: R.mainDepth.geometry === R.main.geometry },
                                               layer: R.layerObj ? { visible: R.layerObj.visible, count: cnt(R.layerObj), base: R.layerObj.userData.base, glass: !!R.layerObj.material.transparent } : null }; },
                          _shadow() { return { total: R.shadowTotal, clipZ: R.shadowClip, shown: R.shadowShown, built: !!R.shadow, alpha: R.shadowMat ? R.shadowMat.opacity : null, state: R.modelState, key: R.modelKey, tool: R.modelTool }; },
+                         _bed() { const b = bedMesh ? bedMesh.userData : null; return b ? { under: bedGroup.worldToLocal(camera.position.clone()).z < b.plate.position.z, slab: b.slab.visible, glass: !!b.plate.material.transparent, alpha: b.plate.material.opacity, both: b.plate.material.side === THREE.DoubleSide } : null; },
                          _cam() { const d = controls.target.clone().sub(camera.position); return { pos: camera.position.toArray(), posBed: camera.position.clone().sub(bedGroup.position).toArray(), dist: d.length(), dir: d.normalize().toArray(), up: new THREE.Vector3().setFromMatrixColumn(camera.matrix, 1).toArray(), pivot: controls._pivot().sub(bedGroup.position).toArray() }; },
                          _project(pt) { camera.updateMatrixWorld(); const v = new THREE.Vector3(pt[0], pt[1], pt[2]).add(bedGroup.position).project(camera); const r = canvas.getBoundingClientRect();
                                         return [r.left + (v.x + 1) / 2 * r.width, r.top + (1 - v.y) / 2 * r.height]; },
