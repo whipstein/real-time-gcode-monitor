@@ -123,6 +123,7 @@ import shutil
 import socket
 import ssl
 import struct
+import subprocess
 import sys
 import tempfile
 import threading
@@ -5534,7 +5535,7 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
      waiting at the end of the printer's layer, frozen while it is paused or silent. Anything the user
      does to the transport (play, step, scrub, jump) switches Live off. */
   const COAST_CHAIN_S = 1800;       // away again before the printer has reported since the last return: the clock goes on from where it was put, for up to this many seconds in all
-  const live = { on: false, link: 'off', detail: '', st: null, at: 0, win: null, rate: 0, matches: true,
+  const live = { on: false, link: 'off', detail: '', crowd: '', st: null, at: 0, win: null, rate: 0, matches: true,
                  badgeAt: 0, settings: null, dlgOpen: false, wantGo: false, pickKey: '', noMatch: null, misfit: null, searching: null, pickAt: 0, pickStamp: '', repickWant: false, repickN: 0, retryAt: 0, retryN: 0,
                  okBy: {}, trk: C.liveTracker(), trkJob: null, lastState: '', printId: null, idleSeen: false, flushAt: 0, coast: null, coasted: false, coastRate: 0, coastedS: 0, clk: [], clkAt: 0, mult: [], errs: [], evSeen: 0, alarm: null, dismissed: '' };
   const LIVE_STALE_MS = 9000;                    // the plugin sends something at least every 2 s
@@ -5864,10 +5865,11 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
   }
   $('aDismiss').addEventListener('click', () => { if (live.alarm) live.dismissed = live.alarm.key; renderAlarm(); renderLiveBadge(); });
   /* why Live cannot reach the printer, in words: what the plugin's connection said, and for a printer that does not answer, the likely
-     reason (an A1 or P1 answers only a few connections on the LAN: every OrcaSlicer window, Bambu Studio and Bambu Handy takes one) */
+     reason (an A1 or P1 answers only a few connections on the LAN: every OrcaSlicer window, Bambu Studio and Bambu Handy takes one). When
+     the plugin could count the connections open to the printer from this computer, it says whose they are instead (live.crowd). */
   function liveWhy() {
     const d = live.detail || '';
-    return 'The printer could not be reached: ' + d + '.' + (/did not answer|refused the connection|timed out|no data/i.test(d)
+    return 'The printer could not be reached: ' + d + '.' + (live.crowd ? ' ' + live.crowd : /did not answer|refused the connection|timed out|no data/i.test(d)
       ? ' An A1 or P1 answers only a few connections at a time, and each OrcaSlicer window, Bambu Studio and Bambu Handy takes one: close one of them and Live connects by itself.' : '');
   }
   function renderLiveBadge() {
@@ -5884,7 +5886,7 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
   function liveSet(on) {
     if (on === live.on) return;
     if (on && !job) { toast('Load the G-code that is printing first (Latest slice).', true); return; }
-    live.on = on; live.link = on ? 'connecting' : 'off'; live.detail = ''; live.st = null; live.win = null; live.setup = false; live.coasted = false; live.coastRate = 0; live.coastedS = 0; live.at = performance.now();
+    live.on = on; live.link = on ? 'connecting' : 'off'; live.detail = ''; live.crowd = ''; live.st = null; live.win = null; live.setup = false; live.coasted = false; live.coastRate = 0; live.coastedS = 0; live.at = performance.now();
     live.pickKey = ''; live.noMatch = null; live.misfit = null; live.searching = null; live.repickWant = false; live.repickN = 0; live.retryAt = 0; live.retryN = 0;
     if (live.blank) liveBlank(null);
     if (dbg.on) dbgWrite({ k: 'live', t: dbgT(), on: on });
@@ -6001,9 +6003,9 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
   function onLiveStatus(msg) {
     if (!live.on) return;                        // a straggler from a feed that was just switched off
     live.link = msg.link || 'online'; live.at = performance.now();
-    if (live.link === 'offline') live.detail = String(msg.detail || 'no reason given');      // (kept through the next try, until the printer answers)
+    if (live.link === 'offline') { live.detail = String(msg.detail || 'no reason given'); live.crowd = String(msg.crowd || ''); }   // (kept through the next try, until the printer answers)
     if (live.link === 'online') {
-      live.detail = '';
+      live.detail = ''; live.crowd = '';
       // a print that starts after one that ended is a new print, even with the same name and the same layers: look again
       const before = live.st && live.st.state;
       if (['finished', 'idle', 'failed'].includes(before) && ['prepare', 'running'].includes(msg.state)) live.pickKey = '';
@@ -6051,7 +6053,7 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
     if (live.st) L.push('printer\u2019s job: \u201c' + (live.st.job || '') + '\u201d, file \u201c' + (live.st.file || '') + '\u201d' + (live.st.origin ? ', a ' + live.st.origin + ' print' : '') +
                         (live.noMatch ? '; no slice found: ' + (live.noMatch.reason || '') + (live.retryAt > 0 ? ' (looking again, try ' + (live.retryN + 1) + ' of ' + LIVE_PICK_RETRIES + ')' : live.retryN ? ' (looked again ' + live.retryN + ' time(s))' : '') + (live.blank ? '; nothing is shown (no other print in its place)' : '') : ''));
     if (live.settings && Array.isArray(live.settings.printers)) L.push('printer: ' + printerName() + ' (' + printerId() + '), ' + live.settings.printers.length + ' saved; learned timing and the Cam view are kept for each');
-    L.push('in view: ' + (away ? 'NO (away since ' + clock(Date.now() - (performance.now() - awayAt)) + ')' : 'yes') + '; Live ' + (live.on ? 'on (' + live.link + (live.detail ? ': ' + live.detail : '') + ')' : 'off') + '; camera ' + (pip.on ? 'on' : 'off'));
+    L.push('in view: ' + (away ? 'NO (away since ' + clock(Date.now() - (performance.now() - awayAt)) + ')' : 'yes') + '; Live ' + (live.on ? 'on (' + live.link + (live.detail ? ': ' + live.detail : '') + (live.crowd ? '; ' + live.crowd : '') + ')' : 'off') + '; camera ' + (pip.on ? 'on' : 'off'));
     if (pip.on || cs.records) L.push('camera stream: ' + (cs.ctl ? 'reading' : 'not reading') + ', ' + cs.records + ' pictures, ' + (cs.bytes / 1e6).toFixed(1) + ' MB' + (cs.failed ? '; failed: ' + cs.failed + ' (pictures over messages, a few)' : ''));
     if (pip.on || vid.fed || vid.errors) L.push('camera: ' + ($('pipMsg').textContent ? 'says \u201c' + $('pipMsg').textContent + '\u201d; ' : '') + (vid.fed || vid.errors || vid.unsupported ?
         'video ' + (vid.codec || '?') + ', WebCodecs ' + (typeof VideoDecoder !== 'undefined' ? 'yes' : 'NO') + ' (secure context ' + window.isSecureContext + '), ' + vid.fed + ' fed, ' + vid.drawn + ' drawn, ' + vid.dropped + ' dropped, ' +
@@ -21820,6 +21822,81 @@ def open_socket(host, port, timeout):
     raise last or OSError("no address to connect to")
 
 
+# The connections to a printer that are open from this computer, by program: said in the Live badge's tooltip when the printer does not
+# answer. An A1 or P1 answers only about four at once, and OrcaSlicer itself holds some in each window (two in each of Matt's, 26 Dec: a
+# second window that sent a print opened one more to the A1, and the A1 window's Live had no place left). Counted with lsof on a Mac or
+# Linux and with PowerShell on Windows; nothing is said when they cannot be listed.
+LINKS_EVERY_S = 15.0                 # the count is made at most this often (lsof takes a few hundredths of a second, PowerShell about one)
+
+
+def parse_lsof_links(text, port=BAMBU_PORT):
+    """lsof -Fpcn output -> [(pid, program)], one per connection whose far end is the printer's port (lsof also lists a connection
+    whose own end has that address and port, which a printer's never has)."""
+    links, pid, name = [], 0, ""
+    for line in str(text or "").splitlines():
+        tag, rest = line[:1], line[1:]
+        if tag == "p":
+            pid, name = int(rest) if rest.isdigit() else 0, ""
+        elif tag == "c":
+            name = rest
+        elif tag == "n" and pid and "->" in rest and rest.split("->", 1)[1].endswith(f":{int(port)}"):
+            links.append((pid, name))
+    return links
+
+
+def parse_ps_links(text):
+    """The PowerShell lines "<pid> <program>" -> [(pid, program)], one per connection."""
+    links = []
+    for line in str(text or "").splitlines():
+        pid, _, name = line.strip().partition(" ")
+        if pid.isdigit():
+            links.append((int(pid), name.strip()))
+    return links
+
+
+def printer_links(host, port=BAMBU_PORT):
+    """[(pid, program)] for each connection open from this computer to the printer; None when they cannot be listed."""
+    host = str(host or "").strip()
+    if not re.fullmatch(r"[0-9A-Za-z.:\-]+", host):          # (only an address or a name: it goes on a command line)
+        return None
+    try:
+        if os.name == "nt":
+            ip = socket.gethostbyname(host)
+            ps = (f"Get-NetTCPConnection -RemoteAddress {ip} -RemotePort {int(port)} -State Established -ErrorAction SilentlyContinue | "
+                  "ForEach-Object { \"$($_.OwningProcess) $((Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue).ProcessName)\" }")
+            out = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps], capture_output=True, text=True,
+                                 timeout=10, creationflags=0x08000000)       # (CREATE_NO_WINDOW: no console flashes up)
+            return parse_ps_links(out.stdout)
+        where = f"[{host}]" if ":" in host else host
+        out = subprocess.run(["lsof", "-nP", "-w", f"-iTCP@{where}:{int(port)}", "-sTCP:ESTABLISHED", "+c", "0", "-Fpcn"],
+                             capture_output=True, text=True, timeout=5)
+        return parse_lsof_links(out.stdout, port)                 # (lsof says 1 when there is none: the output is empty then)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def links_text(links, printer="", me=None):
+    """The connections printer_links found, in words, or "" when there are none."""
+    if not links:
+        return ""
+    me = os.getpid() if me is None else me
+    counts = {}
+    for pid, name in links:
+        counts.setdefault(pid, [name, 0])[1] += 1
+
+    def who(pid, name):
+        if pid == me:
+            return "this OrcaSlicer window (OrcaSlicer's own, not Live's)"
+        low = name.lower()
+        return "another OrcaSlicer window" if "orca" in low else "Bambu Studio" if "bambu" in low else (name or f"program {pid}")
+    order = sorted(counts.items(), key=lambda kv: (kv[0] != me, -kv[1][1], kv[0]))
+    n = len(links)
+    return (f"From this computer, {n} connection{'s' if n != 1 else ''} to {printer or 'the printer'} {'are' if n != 1 else 'is'} open: "
+            + ", ".join(f"{c} in {who(pid, name)}" for pid, (name, c) in order)
+            + ". An A1 or P1 answers only about 4 at once: Live connects by itself once one of them closes (closing another OrcaSlicer"
+              " window's project, or Bambu Studio, frees its places; a phone running Bambu Handy is not counted here).")
+
+
 class MiniMqtt:
     """Just enough MQTT 3.1.1 to listen to a printer: connect with a user name and password, subscribe
     at QoS 0, publish at QoS 0, keep the connection alive. No third-party package needed."""
@@ -21836,6 +21913,21 @@ class MiniMqtt:
 
     def connect(self, timeout=10.0):
         sock = self._open_socket(timeout)
+        try:
+            self._sign_in(sock, timeout)
+        except BaseException:
+            # a printer that took the connection but never answered (an A1 with no place left, Matt 26 Dec): close it here and now, so
+            # that it does not hold one of the printer's few places, or show as this window's in printer_links, until Python frees it
+            for s in (self.sock, sock):           # (the TLS one, which took the connection over from the plain one, and the plain one)
+                try:
+                    if s is not None:
+                        s.close()
+                except Exception:
+                    pass
+            self.sock = None
+            raise
+
+    def _sign_in(self, sock, timeout):
         if self.tls:
             ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
             ctx.check_hostname = False
@@ -21970,6 +22062,7 @@ class LiveFeed(threading.Thread):
         self._last, self._last_post = None, 0.0
         self.debug = False                          # the page is recording: each post carries what the messages since the last one held
         self._raw = []
+        self._crowd = (0.0, "")                     # (when, what) the last count of the printer's connections from this computer said
         self.chamber = None                         # (current, target) of the chamber, as the newer printers report it (see absorb)
         self.duct = {"mode": None, "right": None}   # the air duct's mode (0 cooling, 1 heating, 2 laser) and the right fan's speed (%), likewise
         self.nozzles = {}                           # a two-nozzle printer's nozzles (H2, X2D): id (0 right, 1 left) -> (current, target)
@@ -22145,9 +22238,20 @@ class LiveFeed(threading.Thread):
             except Exception as exc:
                 if self.stop_event.is_set():
                     return
-                self._post({"cmd": "live_status", "link": "offline", "detail": str(exc)[:160]})
+                msg = {"cmd": "live_status", "link": "offline", "detail": str(exc)[:160]}
+                crowd = self.crowd()               # (counted once this feed's own connection is closed: it is not one of them)
+                if crowd:
+                    msg["crowd"] = crowd
+                self._post(msg)
             self.stop_event.wait(delay)
             delay = min(30.0, delay * 1.7)
+
+    def crowd(self):
+        """Who else holds the printer's connections from this computer, in words (see printer_links): made at most every LINKS_EVERY_S."""
+        now = time.time()
+        if now - self._crowd[0] >= LINKS_EVERY_S:
+            self._crowd = (now, links_text(printer_links(self.cfg.get("host"), self.port), str(self.cfg.get("name") or "")))
+        return self._crowd[1]
 
     def session(self):
         cfg = self.cfg

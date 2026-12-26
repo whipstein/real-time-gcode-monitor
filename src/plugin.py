@@ -68,6 +68,7 @@ import shutil
 import socket
 import ssl
 import struct
+import subprocess
 import sys
 import tempfile
 import threading
@@ -2084,6 +2085,81 @@ def open_socket(host, port, timeout):
     raise last or OSError("no address to connect to")
 
 
+# The connections to a printer that are open from this computer, by program: said in the Live badge's tooltip when the printer does not
+# answer. An A1 or P1 answers only about four at once, and OrcaSlicer itself holds some in each window (two in each of Matt's, 26 Dec: a
+# second window that sent a print opened one more to the A1, and the A1 window's Live had no place left). Counted with lsof on a Mac or
+# Linux and with PowerShell on Windows; nothing is said when they cannot be listed.
+LINKS_EVERY_S = 15.0                 # the count is made at most this often (lsof takes a few hundredths of a second, PowerShell about one)
+
+
+def parse_lsof_links(text, port=BAMBU_PORT):
+    """lsof -Fpcn output -> [(pid, program)], one per connection whose far end is the printer's port (lsof also lists a connection
+    whose own end has that address and port, which a printer's never has)."""
+    links, pid, name = [], 0, ""
+    for line in str(text or "").splitlines():
+        tag, rest = line[:1], line[1:]
+        if tag == "p":
+            pid, name = int(rest) if rest.isdigit() else 0, ""
+        elif tag == "c":
+            name = rest
+        elif tag == "n" and pid and "->" in rest and rest.split("->", 1)[1].endswith(f":{int(port)}"):
+            links.append((pid, name))
+    return links
+
+
+def parse_ps_links(text):
+    """The PowerShell lines "<pid> <program>" -> [(pid, program)], one per connection."""
+    links = []
+    for line in str(text or "").splitlines():
+        pid, _, name = line.strip().partition(" ")
+        if pid.isdigit():
+            links.append((int(pid), name.strip()))
+    return links
+
+
+def printer_links(host, port=BAMBU_PORT):
+    """[(pid, program)] for each connection open from this computer to the printer; None when they cannot be listed."""
+    host = str(host or "").strip()
+    if not re.fullmatch(r"[0-9A-Za-z.:\-]+", host):          # (only an address or a name: it goes on a command line)
+        return None
+    try:
+        if os.name == "nt":
+            ip = socket.gethostbyname(host)
+            ps = (f"Get-NetTCPConnection -RemoteAddress {ip} -RemotePort {int(port)} -State Established -ErrorAction SilentlyContinue | "
+                  "ForEach-Object { \"$($_.OwningProcess) $((Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue).ProcessName)\" }")
+            out = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps], capture_output=True, text=True,
+                                 timeout=10, creationflags=0x08000000)       # (CREATE_NO_WINDOW: no console flashes up)
+            return parse_ps_links(out.stdout)
+        where = f"[{host}]" if ":" in host else host
+        out = subprocess.run(["lsof", "-nP", "-w", f"-iTCP@{where}:{int(port)}", "-sTCP:ESTABLISHED", "+c", "0", "-Fpcn"],
+                             capture_output=True, text=True, timeout=5)
+        return parse_lsof_links(out.stdout, port)                 # (lsof says 1 when there is none: the output is empty then)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def links_text(links, printer="", me=None):
+    """The connections printer_links found, in words, or "" when there are none."""
+    if not links:
+        return ""
+    me = os.getpid() if me is None else me
+    counts = {}
+    for pid, name in links:
+        counts.setdefault(pid, [name, 0])[1] += 1
+
+    def who(pid, name):
+        if pid == me:
+            return "this OrcaSlicer window (OrcaSlicer's own, not Live's)"
+        low = name.lower()
+        return "another OrcaSlicer window" if "orca" in low else "Bambu Studio" if "bambu" in low else (name or f"program {pid}")
+    order = sorted(counts.items(), key=lambda kv: (kv[0] != me, -kv[1][1], kv[0]))
+    n = len(links)
+    return (f"From this computer, {n} connection{'s' if n != 1 else ''} to {printer or 'the printer'} {'are' if n != 1 else 'is'} open: "
+            + ", ".join(f"{c} in {who(pid, name)}" for pid, (name, c) in order)
+            + ". An A1 or P1 answers only about 4 at once: Live connects by itself once one of them closes (closing another OrcaSlicer"
+              " window's project, or Bambu Studio, frees its places; a phone running Bambu Handy is not counted here).")
+
+
 class MiniMqtt:
     """Just enough MQTT 3.1.1 to listen to a printer: connect with a user name and password, subscribe
     at QoS 0, publish at QoS 0, keep the connection alive. No third-party package needed."""
@@ -2100,6 +2176,21 @@ class MiniMqtt:
 
     def connect(self, timeout=10.0):
         sock = self._open_socket(timeout)
+        try:
+            self._sign_in(sock, timeout)
+        except BaseException:
+            # a printer that took the connection but never answered (an A1 with no place left, Matt 26 Dec): close it here and now, so
+            # that it does not hold one of the printer's few places, or show as this window's in printer_links, until Python frees it
+            for s in (self.sock, sock):           # (the TLS one, which took the connection over from the plain one, and the plain one)
+                try:
+                    if s is not None:
+                        s.close()
+                except Exception:
+                    pass
+            self.sock = None
+            raise
+
+    def _sign_in(self, sock, timeout):
         if self.tls:
             ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
             ctx.check_hostname = False
@@ -2234,6 +2325,7 @@ class LiveFeed(threading.Thread):
         self._last, self._last_post = None, 0.0
         self.debug = False                          # the page is recording: each post carries what the messages since the last one held
         self._raw = []
+        self._crowd = (0.0, "")                     # (when, what) the last count of the printer's connections from this computer said
         self.chamber = None                         # (current, target) of the chamber, as the newer printers report it (see absorb)
         self.duct = {"mode": None, "right": None}   # the air duct's mode (0 cooling, 1 heating, 2 laser) and the right fan's speed (%), likewise
         self.nozzles = {}                           # a two-nozzle printer's nozzles (H2, X2D): id (0 right, 1 left) -> (current, target)
@@ -2409,9 +2501,20 @@ class LiveFeed(threading.Thread):
             except Exception as exc:
                 if self.stop_event.is_set():
                     return
-                self._post({"cmd": "live_status", "link": "offline", "detail": str(exc)[:160]})
+                msg = {"cmd": "live_status", "link": "offline", "detail": str(exc)[:160]}
+                crowd = self.crowd()               # (counted once this feed's own connection is closed: it is not one of them)
+                if crowd:
+                    msg["crowd"] = crowd
+                self._post(msg)
             self.stop_event.wait(delay)
             delay = min(30.0, delay * 1.7)
+
+    def crowd(self):
+        """Who else holds the printer's connections from this computer, in words (see printer_links): made at most every LINKS_EVERY_S."""
+        now = time.time()
+        if now - self._crowd[0] >= LINKS_EVERY_S:
+            self._crowd = (now, links_text(printer_links(self.cfg.get("host"), self.port), str(self.cfg.get("name") or "")))
+        return self._crowd[1]
 
     def session(self):
         cfg = self.cfg

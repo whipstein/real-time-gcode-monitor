@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Live that gets no answer from the printer says who holds its connections: the badge's tooltip and the problem report count the connections open to the printer from this computer, by program (for example *4 connections to A1: 2 in this OrcaSlicer window, 2 in another OrcaSlicer window*). OrcaSlicer itself keeps connections in each window, and a window that sends a print can open one more to every printer, so with two windows OrcaSlicer alone can fill an A1. A connection the printer took but never answered is now closed at once.
 - Two OrcaSlicer windows, one following each printer: Live, the printer card and the replay work in both. Each window's copy of the plugin kept its own connection to every printer for background learning, and the A1, which answers only a few connections at a time, left the second window's Live unanswered ("connecting" for ever). The copies now share the printers: each is recorded by one copy only, and a window that follows a printer live has it, the other copy letting go within a few seconds. A print handed over between them is still one recording (it was recorded twice)
 - On the Mac, a Playback window you can see but are not clicking in stays live (it went idle after 4 s, dropping Live and the camera). A hidden or minimised one still goes idle
 - Live that cannot reach the printer says *printer unreachable, retrying*, with the reason in its tooltip and in the problem report, instead of *connecting…* for as long as the printer had not answered once

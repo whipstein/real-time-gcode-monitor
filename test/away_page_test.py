@@ -157,6 +157,17 @@ with sync_playwright() as p:
     pg.evaluate("()=>PlaybackApp.onHostMessage({cmd:'live_status', link:'online', state:'idle', layer:0, total:0, percent:0, remaining_min:0})"); pg.wait_for_timeout(100)
     assert badge()['text'] != 'Live · printer unreachable, retrying' and 'could not be reached' not in badge()['title'], badge()
     print('a printer that does not answer: the badge says so, and why: ok')
+    # the plugin counted the connections open to the printer from this computer: the tooltip says whose they are (and the report),
+    # through the next try, until the printer answers
+    crowd = 'From this computer, 4 connections to A1 are open: 2 in this OrcaSlicer window, 2 in another OrcaSlicer window.'
+    pg.evaluate("c=>PlaybackApp.onHostMessage({cmd:'live_status', link:'offline', detail:'the printer did not answer', crowd:c})", crowd); pg.wait_for_timeout(100)
+    pg.evaluate("()=>PlaybackApp.onHostMessage({cmd:'live_status', link:'connecting'})"); pg.wait_for_timeout(100)
+    b2 = badge()
+    assert b2['text'] == 'Live · printer unreachable, retrying' and crowd in b2['title'] and 'did not answer' in b2['title'] and 'only a few connections' not in b2['title'], b2
+    assert 'Live on (connecting: the printer did not answer; ' + crowd + ')' in ev(pg, "()=>PlaybackApp.reportText()")
+    pg.evaluate("()=>PlaybackApp.onHostMessage({cmd:'live_status', link:'online', state:'idle', layer:0, total:0, percent:0, remaining_min:0})"); pg.wait_for_timeout(100)
+    assert crowd not in badge()['title'] and crowd not in ev(pg, "()=>PlaybackApp.reportText()"), badge()
+    print('the connections open to the printer from this computer, by window: in the tooltip and the report: ok')
     pg.close()
 
     # ---- the page opens while its tab is not in view

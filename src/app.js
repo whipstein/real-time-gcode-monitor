@@ -2220,7 +2220,7 @@
      waiting at the end of the printer's layer, frozen while it is paused or silent. Anything the user
      does to the transport (play, step, scrub, jump) switches Live off. */
   const COAST_CHAIN_S = 1800;       // away again before the printer has reported since the last return: the clock goes on from where it was put, for up to this many seconds in all
-  const live = { on: false, link: 'off', detail: '', st: null, at: 0, win: null, rate: 0, matches: true,
+  const live = { on: false, link: 'off', detail: '', crowd: '', st: null, at: 0, win: null, rate: 0, matches: true,
                  badgeAt: 0, settings: null, dlgOpen: false, wantGo: false, pickKey: '', noMatch: null, misfit: null, searching: null, pickAt: 0, pickStamp: '', repickWant: false, repickN: 0, retryAt: 0, retryN: 0,
                  okBy: {}, trk: C.liveTracker(), trkJob: null, lastState: '', printId: null, idleSeen: false, flushAt: 0, coast: null, coasted: false, coastRate: 0, coastedS: 0, clk: [], clkAt: 0, mult: [], errs: [], evSeen: 0, alarm: null, dismissed: '' };
   const LIVE_STALE_MS = 9000;                    // the plugin sends something at least every 2 s
@@ -2550,10 +2550,11 @@
   }
   $('aDismiss').addEventListener('click', () => { if (live.alarm) live.dismissed = live.alarm.key; renderAlarm(); renderLiveBadge(); });
   /* why Live cannot reach the printer, in words: what the plugin's connection said, and for a printer that does not answer, the likely
-     reason (an A1 or P1 answers only a few connections on the LAN: every OrcaSlicer window, Bambu Studio and Bambu Handy takes one) */
+     reason (an A1 or P1 answers only a few connections on the LAN: every OrcaSlicer window, Bambu Studio and Bambu Handy takes one). When
+     the plugin could count the connections open to the printer from this computer, it says whose they are instead (live.crowd). */
   function liveWhy() {
     const d = live.detail || '';
-    return 'The printer could not be reached: ' + d + '.' + (/did not answer|refused the connection|timed out|no data/i.test(d)
+    return 'The printer could not be reached: ' + d + '.' + (live.crowd ? ' ' + live.crowd : /did not answer|refused the connection|timed out|no data/i.test(d)
       ? ' An A1 or P1 answers only a few connections at a time, and each OrcaSlicer window, Bambu Studio and Bambu Handy takes one: close one of them and Live connects by itself.' : '');
   }
   function renderLiveBadge() {
@@ -2570,7 +2571,7 @@
   function liveSet(on) {
     if (on === live.on) return;
     if (on && !job) { toast('Load the G-code that is printing first (Latest slice).', true); return; }
-    live.on = on; live.link = on ? 'connecting' : 'off'; live.detail = ''; live.st = null; live.win = null; live.setup = false; live.coasted = false; live.coastRate = 0; live.coastedS = 0; live.at = performance.now();
+    live.on = on; live.link = on ? 'connecting' : 'off'; live.detail = ''; live.crowd = ''; live.st = null; live.win = null; live.setup = false; live.coasted = false; live.coastRate = 0; live.coastedS = 0; live.at = performance.now();
     live.pickKey = ''; live.noMatch = null; live.misfit = null; live.searching = null; live.repickWant = false; live.repickN = 0; live.retryAt = 0; live.retryN = 0;
     if (live.blank) liveBlank(null);
     if (dbg.on) dbgWrite({ k: 'live', t: dbgT(), on: on });
@@ -2687,9 +2688,9 @@
   function onLiveStatus(msg) {
     if (!live.on) return;                        // a straggler from a feed that was just switched off
     live.link = msg.link || 'online'; live.at = performance.now();
-    if (live.link === 'offline') live.detail = String(msg.detail || 'no reason given');      // (kept through the next try, until the printer answers)
+    if (live.link === 'offline') { live.detail = String(msg.detail || 'no reason given'); live.crowd = String(msg.crowd || ''); }   // (kept through the next try, until the printer answers)
     if (live.link === 'online') {
-      live.detail = '';
+      live.detail = ''; live.crowd = '';
       // a print that starts after one that ended is a new print, even with the same name and the same layers: look again
       const before = live.st && live.st.state;
       if (['finished', 'idle', 'failed'].includes(before) && ['prepare', 'running'].includes(msg.state)) live.pickKey = '';
@@ -2737,7 +2738,7 @@
     if (live.st) L.push('printer\u2019s job: \u201c' + (live.st.job || '') + '\u201d, file \u201c' + (live.st.file || '') + '\u201d' + (live.st.origin ? ', a ' + live.st.origin + ' print' : '') +
                         (live.noMatch ? '; no slice found: ' + (live.noMatch.reason || '') + (live.retryAt > 0 ? ' (looking again, try ' + (live.retryN + 1) + ' of ' + LIVE_PICK_RETRIES + ')' : live.retryN ? ' (looked again ' + live.retryN + ' time(s))' : '') + (live.blank ? '; nothing is shown (no other print in its place)' : '') : ''));
     if (live.settings && Array.isArray(live.settings.printers)) L.push('printer: ' + printerName() + ' (' + printerId() + '), ' + live.settings.printers.length + ' saved; learned timing and the Cam view are kept for each');
-    L.push('in view: ' + (away ? 'NO (away since ' + clock(Date.now() - (performance.now() - awayAt)) + ')' : 'yes') + '; Live ' + (live.on ? 'on (' + live.link + (live.detail ? ': ' + live.detail : '') + ')' : 'off') + '; camera ' + (pip.on ? 'on' : 'off'));
+    L.push('in view: ' + (away ? 'NO (away since ' + clock(Date.now() - (performance.now() - awayAt)) + ')' : 'yes') + '; Live ' + (live.on ? 'on (' + live.link + (live.detail ? ': ' + live.detail : '') + (live.crowd ? '; ' + live.crowd : '') + ')' : 'off') + '; camera ' + (pip.on ? 'on' : 'off'));
     if (pip.on || cs.records) L.push('camera stream: ' + (cs.ctl ? 'reading' : 'not reading') + ', ' + cs.records + ' pictures, ' + (cs.bytes / 1e6).toFixed(1) + ' MB' + (cs.failed ? '; failed: ' + cs.failed + ' (pictures over messages, a few)' : ''));
     if (pip.on || vid.fed || vid.errors) L.push('camera: ' + ($('pipMsg').textContent ? 'says \u201c' + $('pipMsg').textContent + '\u201d; ' : '') + (vid.fed || vid.errors || vid.unsupported ?
         'video ' + (vid.codec || '?') + ', WebCodecs ' + (typeof VideoDecoder !== 'undefined' ? 'yes' : 'NO') + ' (secure context ' + window.isSecureContext + '), ' + vid.fed + ' fed, ' + vid.drawn + ' drawn, ' + vid.dropped + ' dropped, ' +
