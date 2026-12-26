@@ -2486,6 +2486,84 @@ BG_EVERY_S = 60.0                    # how often the recorders are checked again
 _REC_ACTIVE = ("running", "paused", "prepare")
 _REC_ENDS = ("finished", "failed", "idle")
 
+# Two OrcaSlicer windows are two programs on the Mac (a second project opens a second OrcaSlicer), each with its own copy of this plugin.
+# Each copy kept a feed to every saved printer for background learning, so every printer had one per window and every print was recorded
+# twice. An A1 or P1 answers only a few connections on the LAN (the slicers' own count too), and the next one is left unanswered: the window
+# that then followed that printer live waited for it for ever (Matt, 26 Dec: two OrcaSlicers, four connections to the A1, its Live never
+# came on). The copies now agree through a small file per printer and copy, in FEED_DIR, renewed while it holds: a printer that a window
+# follows live is that copy's (the other copies' recorders let go of it, and it records the print from its Live feed); one that no window
+# follows is recorded by one copy only. An open recording names the copy writing it (`holder`): one that lets go of it says so, and the
+# copy that takes the printer over carries on in the same file, so a print handed over is still one recording.
+FEED_DIR = os.path.join(PLUGIN_DIR, ".feeds")
+FEED_CHECK_S = 3.0                   # how often the other copies' files are looked at (a window that begins to follow a printer has it this soon)
+FEED_RENEW_S = 15.0                  # how often a copy says again that it still holds a printer
+FEED_STALE_S = 45.0                  # a claim not renewed for this long is of a copy that has gone (OrcaSlicer quit, or the plugin was reloaded)
+INSTANCE = f"{os.getpid()}-{uuid.uuid4().hex[:6]}"      # this copy of the plugin (a reloaded plugin is a new copy)
+
+
+def feed_key(cfg):
+    """The printer, as every copy names it in FEED_DIR: its serial number (the same printer has another id in another copy's list)."""
+    return re.sub(r"[^0-9A-Za-z]", "", str(cfg.get("serial") or ""))[:32] or re.sub(r"[^0-9A-Za-z]", "", str(cfg.get("id") or ""))[:12] or "x"
+
+
+def feed_claim(key, kind, folder=FEED_DIR, me=None, now=None):
+    """Say (again) that this copy holds the printer: kind "live" (a window here follows it) or "rec" (recorded here from a feed of its own)."""
+    me = me or INSTANCE
+    try:
+        os.makedirs(folder, exist_ok=True)
+        write_json(os.path.join(folder, f"{key}@{me}.json"), {"printer": key, "kind": kind, "me": me, "at": time.time() if now is None else now})
+    except OSError:
+        pass
+
+
+def feed_unclaim(key, folder=FEED_DIR, me=None):
+    try:
+        os.remove(os.path.join(folder, f"{key}@{me or INSTANCE}.json"))
+    except OSError:
+        pass
+
+
+def feed_others(key, folder=FEED_DIR, me=None, now=None):
+    """The other copies' claims on the printer that are still renewed: [{kind, me, at}]. Long-dead ones are tidied away."""
+    me, now = me or INSTANCE, time.time() if now is None else now
+    out = []
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return out
+    for name in names:
+        if not (name.startswith(key + "@") and name.endswith(".json")) or name == f"{key}@{me}.json":
+            continue
+        path = os.path.join(folder, name)
+        try:
+            with open(path, "r", encoding="utf-8") as handle:
+                c = json.load(handle)
+            at = float(c.get("at") or 0)
+        except (OSError, ValueError, TypeError, AttributeError):
+            continue
+        if now - at > FEED_STALE_S * 20:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+        elif now - at <= FEED_STALE_S and c.get("kind") in ("live", "rec"):
+            out.append({"kind": c["kind"], "me": str(c.get("me") or ""), "at": at})
+    return out
+
+
+def feed_role(following, owning, others, me=None):
+    """What this copy does with a printer, given the other copies' claims on it: "live" (a window here follows it live: always this
+    copy's), "rec" (record it with a feed of its own) or "yield" (another copy has it: no connection from here). Of two copies that each
+    record it with a feed of their own, the one whose name sorts first keeps it."""
+    me = me or INSTANCE
+    if following:
+        return "live"
+    if any(o["kind"] == "live" for o in others):
+        return "yield"
+    if any(o["kind"] == "rec" and (not owning or o["me"] < me) for o in others):
+        return "yield"
+    return "rec"
+
 
 def _rec_key(cfg):
     return (str(cfg.get("host") or ""), str(cfg.get("serial") or ""), str(cfg.get("code") or ""))
@@ -2668,7 +2746,7 @@ class Recorder:
     """One printer's recordings. Reports come from its own feed (a LiveFeed), or from the tab's when the tab follows this printer live
     (then its own feed is stopped: one connection to the printer). Each print is a file of rows (rec_row) and a file of facts."""
 
-    def __init__(self, cfg, folder=REC_DIR, matcher=match_recording, clock=time.time):
+    def __init__(self, cfg, folder=REC_DIR, matcher=match_recording, clock=time.time, feeds=FEED_DIR, me=None):
         self.cfg, self.pid = dict(cfg), re.sub(r"[^0-9A-Za-z_-]", "", str(cfg.get("id") or "p1"))[:12] or "p1"
         self.key = _rec_key(cfg)
         self.folder, self.matcher, self.clock = os.path.join(folder, self.pid), matcher, clock
@@ -2676,7 +2754,67 @@ class Recorder:
         self.feed, self.died, self.error, self.link = None, 0.0, "", ""
         self.rec, self.handle, self.idle_seen, self.reports, self.meta_at = None, None, True, 0, 0.0
         self.rec_at, self.before = 0.0, None
+        # the other OrcaSlicer windows (see FEED_DIR): what this copy does with the printer, and whether it waits for another to let go
+        self.feeds, self.me, self.fkey = feeds, me or INSTANCE, feed_key(cfg)
+        self.role, self.claimed_at, self.passive, self.others = "", 0.0, False, []
         self._resume()
+
+    # ---- the other OrcaSlicer windows ----
+    def take_role(self, role, others):
+        """Do what feed_role says: hold the printer for a window here that follows it live, record it with a feed of its own, or let
+        another copy have it (no connection from here, and the print being recorded is left to that copy, in the same file)."""
+        self.others = list(others)
+        if role != self.role or time.time() - self.claimed_at > FEED_RENEW_S:
+            if role == "yield":
+                feed_unclaim(self.fkey, self.feeds, self.me)
+            else:
+                feed_claim(self.fkey, role, self.feeds, self.me)
+            self.claimed_at = time.time()
+        self.role = role
+        if role == "live":
+            self.own(False)
+            # another copy still records it from a feed of its own: it lets go at its next look (FEED_CHECK_S), then this one carries on
+            self.passive = any(o["kind"] == "rec" for o in self.others)
+            if self.passive:
+                self.release()
+        elif role == "rec":
+            self.passive = False
+            self.own(True)
+        else:
+            self.own(False)
+            self.release()
+            self.passive = True
+
+    def release(self):
+        """Let go of the print being recorded without ending it: another copy goes on with it."""
+        with self.lock:
+            if self.rec is not None:
+                self.rec["holder"] = ""
+                try:
+                    write_json(self._paths(self.rec["id"])[0], self.rec)
+                except OSError:
+                    pass
+                self._close_handle()
+                self.rec, self.rec_at, self.before = None, 0.0, None
+
+    def _held_elsewhere(self, meta):
+        holder = str(meta.get("holder") or "")
+        return bool(holder) and holder != self.me and any(o["me"] == holder for o in feed_others(self.fkey, self.feeds, self.me))
+
+    def _adopt(self, st, now):
+        """A print another copy was recording and let go of (or a copy that has gone): go on in its file. -> True when taken."""
+        try:
+            open_ = [m for m in list_recordings(os.path.dirname(self.folder)) if m.get("printer") == self.pid and not m.get("end")]
+        except Exception:
+            return False
+        for meta in reversed(open_):
+            if rec_same_print(meta, st, now) and not self._held_elsewhere(meta):
+                for k in ("meta_path", "path"):
+                    meta.pop(k, None)
+                self.rec, self.rec_at = meta, float(meta.get("start") or now)
+                self._write_meta()
+                return True
+        return False
 
     # ---- the printer's own feed ----
     def own(self, on):
@@ -2710,7 +2848,12 @@ class Recorder:
 
     def close(self):
         self.own(False)
+        if self.role:
+            feed_unclaim(self.fkey, self.feeds, self.me)
+            self.role = ""
         with self.lock:
+            if self.rec is not None:
+                self.rec["holder"] = ""                    # (OrcaSlicer closing mid-print: another window, or this one opened again, goes on with it)
             self._write_meta()
             self._close_handle()
 
@@ -2724,6 +2867,7 @@ class Recorder:
             open_ = [m for m in list_recordings(os.path.dirname(self.folder)) if m.get("printer") == self.pid and not m.get("end")]
         except Exception:
             open_ = []
+        open_ = [m for m in open_ if not self._held_elsewhere(m)]      # (another OrcaSlicer window is recording it now)
         now = self.clock()
         for meta in open_[:-1]:
             self._end_meta(meta, "unseen")
@@ -2748,6 +2892,7 @@ class Recorder:
 
     def _write_meta(self):
         if self.rec is not None:
+            self.rec["holder"] = self.me
             try:
                 os.makedirs(self.folder, exist_ok=True)
                 write_json(self._paths(self.rec["id"])[0], self.rec)
@@ -2825,6 +2970,8 @@ class Recorder:
         """One report (a live_status). -> the time the recorded print started, 0 when none is being recorded."""
         if not isinstance(st, dict) or st.get("cmd") != "live_status" or st.get("link") != "online":
             return self.rec_at if self.rec else 0.0
+        if self.passive:                                   # another OrcaSlicer window still records this printer (see take_role)
+            return 0.0
         with self.lock:
             now = self.clock()
             self.reports += 1
@@ -2832,7 +2979,7 @@ class Recorder:
             if state in _REC_ACTIVE:
                 if self.rec is not None and (self.idle_seen or not rec_same_print(self.rec, st, now)):
                     self._end(self.rec.get("state") or "unseen", float(self.rec.get("last") or now))
-                if self.rec is None:
+                if self.rec is None and not self._adopt(st, now):
                     self._open(st, now)
                     if self.before is not None and now - self.before[1] < 120.0:
                         self._row(self.before[0], self.before[1], False)      # the printer idle just before: the start is timed from leaving it
@@ -2903,7 +3050,10 @@ class Recorder:
         with self.lock:
             own = self.feed is not None and self.feed.is_alive()
             rec = self.rec
-            text = (f"{self.cfg.get('name') or self.pid} ({self.pid}): " + ("own feed " + (self.link or "starting") if own else "via the tab's Live feed" if self.link == "tab" else "no feed")
+            elsewhere = ("another OrcaSlicer window follows it live" if any(o["kind"] == "live" for o in self.others) else "another OrcaSlicer window records it")
+            text = (f"{self.cfg.get('name') or self.pid} ({self.pid}): " + ("own feed " + (self.link or "starting") if own else "no feed: " + elsewhere if self.role == "yield"
+                                                                           else "via the tab's Live feed, once " + elsewhere.replace("records", "lets go of") if self.passive
+                                                                           else "via the tab's Live feed" if self.link == "tab" else "no feed")
                     + (f", gave up: {self.error}" if self.error else "") + f", {self.reports} reports")
             if rec:
                 text += f"; recording \"{rec.get('job', '')[:60]}\" since {time.strftime('%H:%M', time.localtime(rec['start']))}, {rec['rows']} rows" \
@@ -5244,6 +5394,7 @@ class PlaybackPage(orca.pages.PagesPluginCapabilityBase):
         self.tab = {"away": False, "since": time.time(), "why": "", "log": []}       # is the tab in view? (the page says)
         self.recorders, self.bg_lock, self.bg_stop, self.bg_thread = {}, threading.RLock(), threading.Event(), None
         self.feed_pid, self.fg_learning, self.bg_state = "", False, "not started"
+        self.live_key, self.live_claimed = "", 0.0        # the printer this window follows live, as claimed in FEED_DIR (see feed_claim)
         global _PAGE
         _PAGE = self
 
@@ -5430,18 +5581,49 @@ class PlaybackPage(orca.pages.PagesPluginCapabilityBase):
         self.bg_stop.set()
         with self.bg_lock:
             recs, self.recorders = self.recorders, {}
+            if self.live_key:
+                feed_unclaim(self.live_key)
+                self.live_key = ""
         for rec in recs.values():
             rec.close()
 
     def _bg_loop(self):
         if self.bg_stop.wait(BG_FIRST_S):
             return
+        full = 0.0
         while not self.bg_stop.is_set():
             try:
-                self.bg_sync()
+                if time.time() >= full:                    # the settings (they come from OrcaSlicer: not read more often than this)
+                    self.bg_sync()
+                    full = time.time() + BG_EVERY_S
+                else:                                      # the other OrcaSlicer windows' claims (a folder listing: cheap)
+                    self.feeds_tick()
             except Exception as exc:
                 self.bg_state = f"failed: {type(exc).__name__}: {str(exc)[:100]}"
-            self.bg_stop.wait(BG_EVERY_S)
+            self.bg_stop.wait(min(FEED_CHECK_S, BG_EVERY_S))
+
+    def _following(self):
+        return self.feed_pid if self.feed is not None and self.feed.is_alive() else ""
+
+    def _feed_roles(self, following):
+        """Each recorder against the other OrcaSlicer windows' claims, and this window's own Live feed claimed (call with bg_lock)."""
+        for pid, rec in self.recorders.items():
+            others = feed_others(rec.fkey, rec.feeds, rec.me)
+            rec.take_role(feed_role(pid == following, rec.feed is not None and rec.feed.is_alive(), others, rec.me), others)
+        # the Live feed of a printer that has no recorder here (background learning off) is claimed too, so that other copies let go of it
+        key = feed_key(self.feed.cfg) if following and self.feed is not None else ""
+        mine = {rec.fkey for rec in self.recorders.values()}
+        if self.live_key and self.live_key != key and self.live_key not in mine:
+            feed_unclaim(self.live_key)
+        if key and key not in mine and (key != self.live_key or time.time() - self.live_claimed > FEED_RENEW_S):
+            feed_claim(key, "live")
+            self.live_claimed = time.time()
+        self.live_key = key
+
+    def feeds_tick(self):
+        with self.bg_lock:
+            if not self.bg_stop.is_set():
+                self._feed_roles(self._following())
 
     def bg_on(self, prefs=None):
         prefs = prefs or self.prefs()
@@ -5459,12 +5641,10 @@ class PlaybackPage(orca.pages.PagesPluginCapabilityBase):
             for pid in list(self.recorders):
                 if pid not in want or self.recorders[pid].key != _rec_key(want[pid]):
                     self.recorders.pop(pid).close()
-            following = self.feed_pid if self.feed is not None and self.feed.is_alive() else ""
             for pid, cfg in want.items():
-                rec = self.recorders.get(pid)
-                if rec is None:
-                    rec = self.recorders[pid] = Recorder(cfg)
-                rec.own(pid != following)
+                if pid not in self.recorders:
+                    self.recorders[pid] = Recorder(cfg)
+            self._feed_roles(self._following())
             self.bg_state = ("on" if on else "off (the option is off)") + f", {len(self.recorders)} printer(s)"
 
     def rec_next(self):

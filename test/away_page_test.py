@@ -36,7 +36,7 @@ with sync_playwright() as p:
 
     # ---- in view: it draws, Live and the camera are on
     assert ev(pg, "()=>PlaybackApp.looping") is True
-    pg.evaluate("()=>PlaybackApp._leaveGrace(0)")          # (the wait before a lost focus counts as leaving is tested in playstop_page_test.py: here the focus going is leaving at once)
+    pg.evaluate("()=>{PlaybackApp._focusLeaves(true); PlaybackApp._leaveGrace(0)}")          # (the wait before a lost focus counts as leaving is tested in playstop_page_test.py: here the focus going is leaving at once)
     pg.evaluate("t=>PlaybackApp.loadText(t,{name:'b'})", GCODE); pg.wait_for_timeout(500)
     pg.evaluate("()=>PlaybackApp.onHostMessage({cmd:'live_settings', host:'1.2.3.4', serial:'ABC123', has_code:true})")
     pg.evaluate("()=>PlaybackApp.setPrefs({shadow:true, speed:2})")
@@ -125,6 +125,38 @@ with sync_playwright() as p:
     assert res['mid'] == res['a'], ('the clock does not run while away', res)
     assert abs((res['b'] - res['a']) - res['dt'] * 2) < 0.1, ('and catches up on return', res)
     print('playback kept going while away: the clock stands still, then catches up: ok')
+    pg.close()
+
+    # ---- on the Mac a window in sight but not the focus stays live (Matt, 26 Dec: two OrcaSlicer windows side by side, one per printer)
+    pg, sent = new_page()
+    ua = ev(pg, "()=>navigator.userAgent")
+    assert ev(pg, "()=>PlaybackApp._focusLeaves()") is ('Macintosh' not in ua), ('the focus counts as leaving only where the page is not told it is hidden', ua)
+    pg.evaluate("()=>{PlaybackApp._focusLeaves(false); PlaybackApp._leaveGrace(0)}")
+    pg.evaluate("t=>PlaybackApp.loadText(t,{name:'b'})", GCODE); pg.wait_for_timeout(500)
+    pg.evaluate("()=>PlaybackApp.onHostMessage({cmd:'live_settings', host:'1.2.3.4', serial:'ABC123', has_code:true})")
+    pg.evaluate("()=>PlaybackApp.liveSet(true)"); pg.wait_for_timeout(200)
+    n = len(sent)
+    pg.evaluate("()=>{window.__focus=false; window.dispatchEvent(new Event('blur'))}"); pg.wait_for_timeout(1800)      # (longer than the loop's own check for a hidden tab)
+    r0 = ev(pg, "()=>window.__raf"); pg.wait_for_timeout(300); r1 = ev(pg, "()=>window.__raf")
+    assert ev(pg, "()=>PlaybackApp.away") is False and 'tab_away' not in cmds(sent, n) and r1 > r0 + 3, ('the other window took the focus: still in view and drawing', cmds(sent, n), r0, r1)
+    pg.evaluate("()=>{window.__hidden=true; document.dispatchEvent(new Event('visibilitychange'))}"); pg.wait_for_timeout(200)
+    assert ev(pg, "()=>PlaybackApp.away") is True and [m for m in sent[n:] if m.get('cmd') == 'tab_away'][0]['why'] == 'hidden', cmds(sent, n)
+    pg.evaluate("()=>{window.__hidden=false; window.__focus=true; document.dispatchEvent(new Event('visibilitychange'))}"); pg.wait_for_timeout(200)
+    assert ev(pg, "()=>PlaybackApp.away") is False
+    print('the Mac: a window not the focus stays live, a hidden one does not: ok')
+
+    # ---- Live that cannot reach the printer says so, and why, instead of "connecting" for ever
+    badge = lambda: ev(pg, "()=>({text: document.getElementById('liveBadge').textContent, title: document.getElementById('liveBadge').title})")
+    assert badge()['text'] == 'Live · connecting…', badge()
+    pg.evaluate("()=>PlaybackApp.onHostMessage({cmd:'live_status', link:'offline', detail:'the printer did not answer'})"); pg.wait_for_timeout(100)
+    b1 = badge()
+    assert b1['text'] == 'Live · printer unreachable, retrying' and 'did not answer' in b1['title'] and 'only a few connections' in b1['title'], b1
+    pg.evaluate("()=>PlaybackApp.onHostMessage({cmd:'live_status', link:'connecting'})"); pg.wait_for_timeout(100)
+    assert badge()['text'] == 'Live · printer unreachable, retrying', ('trying again: still unreachable until it answers', badge())
+    assert 'Live on (connecting: the printer did not answer)' in ev(pg, "()=>PlaybackApp.reportText()")
+    pg.evaluate("()=>PlaybackApp.onHostMessage({cmd:'live_status', link:'online', state:'idle', layer:0, total:0, percent:0, remaining_min:0})"); pg.wait_for_timeout(100)
+    assert badge()['text'] != 'Live · printer unreachable, retrying' and 'could not be reached' not in badge()['title'], badge()
+    print('a printer that does not answer: the badge says so, and why: ok')
     pg.close()
 
     # ---- the page opens while its tab is not in view

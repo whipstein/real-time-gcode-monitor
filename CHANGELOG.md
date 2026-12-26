@@ -1,6 +1,9 @@
 # Changelog
 
 ## Unreleased
+- Two OrcaSlicer windows, one following each printer: Live, the printer card and the replay work in both. Each window's copy of the plugin kept its own connection to every printer for background learning, and the A1, which answers only a few connections at a time, left the second window's Live unanswered ("connecting" for ever). The copies now share the printers: each is recorded by one copy only, and a window that follows a printer live has it, the other copy letting go within a few seconds. A print handed over between them is still one recording (it was recorded twice)
+- On the Mac, a Playback window you can see but are not clicking in stays live (it went idle after 4 s, dropping Live and the camera). A hidden or minimised one still goes idle
+- Live that cannot reach the printer says *printer unreachable, retrying*, with the reason in its tooltip and in the problem report, instead of *connecting…* for as long as the printer had not answered once
 - The build plate turns see-through when the view is turned to look up from under it, so the bottom of the print shows (its grid and outline stay, faintly). Before, the solid bed hid the whole print from below. From above it is solid as always
 - Ghost: the supports still to be printed follow the Ghost's Opacity slider again with dense supports (tree supports, say). Every one of their lines used to be blended in on top of the others, so they piled up to nearly solid at any opacity; they are now drawn as one see-through body, the way the model's ghost and the faded layers are.
 - Live: a print just sent from OrcaSlicer is shown at once again. In its first seconds a printer can say 0% done and 0 minutes left, before it has worked out the time; that was taken as a time that did not fit the slice, and the G-code was fetched from the printer instead (about 45 s).

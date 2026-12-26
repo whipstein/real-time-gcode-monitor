@@ -28,7 +28,7 @@ with sync_playwright() as p:
     ev("t=>PlaybackApp.loadText(t,{name:'b'})", GCODE); pg.wait_for_timeout(600)
     total = ev("()=>PlaybackApp.job.total")
     assert ev("()=>PlaybackApp._leaveGrace()") >= 1500, 'the wait before a lost focus counts as leaving is a few seconds'
-    ev("()=>PlaybackApp._leaveGrace(1500)")                                         # (shortened to keep the test quick)
+    ev("()=>{PlaybackApp._focusLeaves(true); PlaybackApp._leaveGrace(1500)}")                                         # (shortened to keep the test quick)
     ev("()=>PlaybackApp.setPrefs({speed: 20})")
     def play_from(t):
         ev("t=>PlaybackApp.seek(t)", t); ev("()=>PlaybackApp.setPlaying(true)"); pg.wait_for_timeout(150); assert playing_now()

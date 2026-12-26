@@ -168,7 +168,7 @@ with sync_playwright() as p:
     # ---- away: no refinement runs while the tab is out of view; back in view, it finishes
     ev("v=>PlaybackApp.look(v[0],v[1],v[2],v[3],v[4],v[5])", [cx - piv[0], cy - piv[1], 0 - piv[2], cx - piv[0] + 6, cy - piv[1] - 0.001, 150 - piv[2]])
     pg.wait_for_timeout(40)
-    ev("()=>PlaybackApp._leaveGrace(0)")          # (the wait before a lost focus counts as leaving is tested in playstop_page_test.py)
+    ev("()=>{PlaybackApp._focusLeaves(true); PlaybackApp._leaveGrace(0)}")          # (the wait before a lost focus counts as leaving is tested in playstop_page_test.py)
     ev("()=>{window.__focus=false; window.dispatchEvent(new Event('blur'))}"); pg.wait_for_timeout(200)
     assert ev("()=>PlaybackApp.away") is True
     s0, d0 = aa()['step'], aa()['draws']; pg.wait_for_timeout(900)

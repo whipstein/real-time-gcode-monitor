@@ -2119,6 +2119,10 @@
      does take keyboard focus away from the page, though: a window blur is treated as leaving, and the
      next focus or pointer movement inside the page as coming back. */
   let away = false;
+  /* On the Mac, OrcaSlicer's web view does say it is hidden: another OrcaSlicer tab, a minimised window, or one covered by others (Matt's
+     problem reports: "away (hidden)", "in view (shown)"). There a window that is in sight but not the focus is not away: with two OrcaSlicer
+     windows side by side, one following each printer, the one not clicked in last went idle after a few seconds and dropped its Live. */
+  let focusLeaves = !/Macintosh|Mac OS X/.test(navigator.userAgent);
   /* The focus alone going elsewhere is not yet leaving: a pop-up menu, a dialog, a notification or a click in another part of the window
      takes it for a moment and gives it back, and treating each of those as leaving paused the playback "at random" (and shut down the
      connection to the printer and the camera each time). A loss of focus is acted on only if the focus has not come back, and the page has not
@@ -2202,7 +2206,7 @@
      or the pointer, a key or the wheel used in it). */
   document.addEventListener('visibilitychange', () => { if (document.hidden) onLeave('hidden'); else onReturn('shown'); });
   window.addEventListener('pagehide', () => onLeave('pagehide'));
-  window.addEventListener('blur', () => { if (!document.hasFocus()) blurSoon(); });
+  window.addEventListener('blur', () => { if (focusLeaves && !document.hasFocus()) blurSoon(); });
   window.addEventListener('focus', () => { blurCancel(); if (away) onReturn('focus'); });
   const comeBack = (why) => () => { inputAt = performance.now(); blurCancel(); if (away && !document.hidden) onReturn(why); };
   document.addEventListener('pointermove', comeBack('pointer'), { passive: true });
@@ -2216,7 +2220,7 @@
      waiting at the end of the printer's layer, frozen while it is paused or silent. Anything the user
      does to the transport (play, step, scrub, jump) switches Live off. */
   const COAST_CHAIN_S = 1800;       // away again before the printer has reported since the last return: the clock goes on from where it was put, for up to this many seconds in all
-  const live = { on: false, link: 'off', st: null, at: 0, win: null, rate: 0, matches: true,
+  const live = { on: false, link: 'off', detail: '', st: null, at: 0, win: null, rate: 0, matches: true,
                  badgeAt: 0, settings: null, dlgOpen: false, wantGo: false, pickKey: '', noMatch: null, misfit: null, searching: null, pickAt: 0, pickStamp: '', repickWant: false, repickN: 0, retryAt: 0, retryN: 0,
                  okBy: {}, trk: C.liveTracker(), trkJob: null, lastState: '', printId: null, idleSeen: false, flushAt: 0, coast: null, coasted: false, coastRate: 0, coastedS: 0, clk: [], clkAt: 0, mult: [], errs: [], evSeen: 0, alarm: null, dismissed: '' };
   const LIVE_STALE_MS = 9000;                    // the plugin sends something at least every 2 s
@@ -2383,8 +2387,9 @@
   function liveText() {
     const st = live.st;
     if (live.link === 'permission') return { text: 'Live · waiting for your answer to OrcaSlicer\u2019s permission prompt (choose Yes)', cls: 'warn' };
+    // (unreachable before "connecting": a printer that has not answered once was shown as connecting for ever, the reason hidden)
+    if (live.link === 'offline' || (live.link === 'connecting' && live.detail)) return { text: 'Live · printer unreachable, retrying', cls: 'bad' };
     if (live.link === 'connecting' || !st) return { text: 'Live · connecting…', cls: '' };
-    if (live.link === 'offline') return { text: 'Live · printer unreachable, retrying', cls: 'bad' };
     if (!liveFresh()) return { text: 'Live · no data from the printer', cls: 'bad' };
     const where = (st.layer >= 1 ? 'layer ' + st.layer + (st.total > 0 ? ' / ' + st.total : '') : '') +
                   (st.percent >= 0 ? (st.layer >= 1 ? ' · ' : '') + st.percent + '%' : '');
@@ -2544,6 +2549,13 @@
     $('aCodes').hidden = !a.codes.length;
   }
   $('aDismiss').addEventListener('click', () => { if (live.alarm) live.dismissed = live.alarm.key; renderAlarm(); renderLiveBadge(); });
+  /* why Live cannot reach the printer, in words: what the plugin's connection said, and for a printer that does not answer, the likely
+     reason (an A1 or P1 answers only a few connections on the LAN: every OrcaSlicer window, Bambu Studio and Bambu Handy takes one) */
+  function liveWhy() {
+    const d = live.detail || '';
+    return 'The printer could not be reached: ' + d + '.' + (/did not answer|refused the connection|timed out|no data/i.test(d)
+      ? ' An A1 or P1 answers only a few connections at a time, and each OrcaSlicer window, Bambu Studio and Bambu Handy takes one: close one of them and Live connects by itself.' : '');
+  }
   function renderLiveBadge() {
     renderAlarm();
     renderPrinter();
@@ -2552,13 +2564,13 @@
     const t = liveText();
     b.hidden = false; b.className = 'badge ' + t.cls; b.textContent = t.text;
     const notes = C.liveNotices(live.st);
-    b.title = (live.st && live.st.job ? 'Printer job: ' + live.st.job + '\n' : '') + (notes.length ? 'Printer messages (not errors: the print goes on): ' + notes.join('\n') + '\n' : '') + (live.alarm ? 'Error: ' + live.alarm.why.concat(live.alarm.codes).join('\n') + '\n' : '') + (live.st ? C.trackInfo(live.trk) : '') + (dbg.on ? '\nRecording debug data: ' + dbg.reps + ' reports, ' + (dbg.size / 1e6).toFixed(1) + ' MB' : '');
+    b.title = (live.detail ? liveWhy() + '\n' : '') + (live.st && live.st.job ? 'Printer job: ' + live.st.job + '\n' : '') + (notes.length ? 'Printer messages (not errors: the print goes on): ' + notes.join('\n') + '\n' : '') + (live.alarm ? 'Error: ' + live.alarm.why.concat(live.alarm.codes).join('\n') + '\n' : '') + (live.st ? C.trackInfo(live.trk) : '') + (dbg.on ? '\nRecording debug data: ' + dbg.reps + ' reports, ' + (dbg.size / 1e6).toFixed(1) + ' MB' : '');
     dbgRender();
   }
   function liveSet(on) {
     if (on === live.on) return;
     if (on && !job) { toast('Load the G-code that is printing first (Latest slice).', true); return; }
-    live.on = on; live.link = on ? 'connecting' : 'off'; live.st = null; live.win = null; live.setup = false; live.coasted = false; live.coastRate = 0; live.coastedS = 0; live.at = performance.now();
+    live.on = on; live.link = on ? 'connecting' : 'off'; live.detail = ''; live.st = null; live.win = null; live.setup = false; live.coasted = false; live.coastRate = 0; live.coastedS = 0; live.at = performance.now();
     live.pickKey = ''; live.noMatch = null; live.misfit = null; live.searching = null; live.repickWant = false; live.repickN = 0; live.retryAt = 0; live.retryN = 0;
     if (live.blank) liveBlank(null);
     if (dbg.on) dbgWrite({ k: 'live', t: dbgT(), on: on });
@@ -2675,7 +2687,9 @@
   function onLiveStatus(msg) {
     if (!live.on) return;                        // a straggler from a feed that was just switched off
     live.link = msg.link || 'online'; live.at = performance.now();
+    if (live.link === 'offline') live.detail = String(msg.detail || 'no reason given');      // (kept through the next try, until the printer answers)
     if (live.link === 'online') {
+      live.detail = '';
       // a print that starts after one that ended is a new print, even with the same name and the same layers: look again
       const before = live.st && live.st.state;
       if (['finished', 'idle', 'failed'].includes(before) && ['prepare', 'running'].includes(msg.state)) live.pickKey = '';
@@ -2723,7 +2737,7 @@
     if (live.st) L.push('printer\u2019s job: \u201c' + (live.st.job || '') + '\u201d, file \u201c' + (live.st.file || '') + '\u201d' + (live.st.origin ? ', a ' + live.st.origin + ' print' : '') +
                         (live.noMatch ? '; no slice found: ' + (live.noMatch.reason || '') + (live.retryAt > 0 ? ' (looking again, try ' + (live.retryN + 1) + ' of ' + LIVE_PICK_RETRIES + ')' : live.retryN ? ' (looked again ' + live.retryN + ' time(s))' : '') + (live.blank ? '; nothing is shown (no other print in its place)' : '') : ''));
     if (live.settings && Array.isArray(live.settings.printers)) L.push('printer: ' + printerName() + ' (' + printerId() + '), ' + live.settings.printers.length + ' saved; learned timing and the Cam view are kept for each');
-    L.push('in view: ' + (away ? 'NO (away since ' + clock(Date.now() - (performance.now() - awayAt)) + ')' : 'yes') + '; Live ' + (live.on ? 'on (' + live.link + ')' : 'off') + '; camera ' + (pip.on ? 'on' : 'off'));
+    L.push('in view: ' + (away ? 'NO (away since ' + clock(Date.now() - (performance.now() - awayAt)) + ')' : 'yes') + '; Live ' + (live.on ? 'on (' + live.link + (live.detail ? ': ' + live.detail : '') + ')' : 'off') + '; camera ' + (pip.on ? 'on' : 'off'));
     if (pip.on || cs.records) L.push('camera stream: ' + (cs.ctl ? 'reading' : 'not reading') + ', ' + cs.records + ' pictures, ' + (cs.bytes / 1e6).toFixed(1) + ' MB' + (cs.failed ? '; failed: ' + cs.failed + ' (pictures over messages, a few)' : ''));
     if (pip.on || vid.fed || vid.errors) L.push('camera: ' + ($('pipMsg').textContent ? 'says \u201c' + $('pipMsg').textContent + '\u201d; ' : '') + (vid.fed || vid.errors || vid.unsupported ?
         'video ' + (vid.codec || '?') + ', WebCodecs ' + (typeof VideoDecoder !== 'undefined' ? 'yes' : 'NO') + ' (secure context ' + window.isSecureContext + '), ' + vid.fed + ' fed, ' + vid.drawn + ' drawn, ' + vid.dropped + ' dropped, ' +
@@ -3206,7 +3220,7 @@
     if (away) return;
     if (document.hidden) { onLeave('hidden'); return; }          // hidden, and nobody said so: stop drawing
     rafId = requestAnimationFrame(loop);
-    if (lastLoop && now - lastLoop > 1500 && (document.hidden || !document.hasFocus()) && !(inputAt > lastLoop)) {       // (a page that was used in the meantime was in view: a slow frame, not a hidden tab)
+    if (lastLoop && now - lastLoop > 1500 && (document.hidden || (focusLeaves && !document.hasFocus())) && !(inputAt > lastLoop)) {       // (a page that was used in the meantime was in view: a slow frame, not a hidden tab)
       // no frames were drawn for a while and the view is not the focus: it was hidden without being told. If playback keeps going
       // while away, catch the clock up by the time spent away so the print has progressed when you come back.
       if (playing && prefs.pauseOnLeave === false && job) {
@@ -4310,7 +4324,7 @@
     setTimeout(() => { xs('xCopy').textContent = 'Copy path'; }, 1600);
   };
 
-  window.PlaybackApp = { _stops() { return stops.slice(); }, _leaveGrace(ms) { if (ms !== undefined) leaveGraceMs = ms; return leaveGraceMs; }, loadText, seek, setPlaying, live, liveSet, dbg, dbgSave, onLeave, onReturn, toast, openReport, reportText, get away() { return away; },
+  window.PlaybackApp = { _stops() { return stops.slice(); }, _leaveGrace(ms) { if (ms !== undefined) leaveGraceMs = ms; return leaveGraceMs; }, _focusLeaves(v) { if (v !== undefined) focusLeaves = !!v; return focusLeaves; }, loadText, seek, setPlaying, live, liveSet, dbg, dbgSave, onLeave, onReturn, toast, openReport, reportText, get away() { return away; },
                          get looping() { return !!rafId; }, get pendingSent() { return pendingSent; }, get job() { return job; }, get time() { return simT; },
                          setPrefs(p) { Object.assign(prefs, p); syncOptionUI(); if ('aa' in p || 'soften' in p || 'softenMode' in p) aaChanged(); if (job) { if ("lines" in p) buildPaths(); else rebuildObjects(); computeColors(); if (R.main.userData.thin) R.main.geometry.attributes.color.needsUpdate = true; else R.main.geometry.setColors(R.col); updateScene(true); updateHud(); } },
                          frame, onHostMessage, _held() { return [...held.keys()]; }, _viewNow() { return viewNow(); }, _loadedStamp(s) { if (s !== undefined) loadedStamp = s; return loadedStamp; },

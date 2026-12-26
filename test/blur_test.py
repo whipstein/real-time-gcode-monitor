@@ -9,7 +9,7 @@ with sync_playwright() as p:
     pg.evaluate("t=>PlaybackApp.loadText(t,{name:'b'})", open('bambu.gcode').read()); pg.wait_for_timeout(400)
     playing=lambda: pg.evaluate("()=>document.querySelector('#playIco rect')!==null")
     leave="()=>{window.__focus=false; window.dispatchEvent(new Event('blur'))}"
-    pg.evaluate("()=>PlaybackApp._leaveGrace(0)")          # (the wait before a lost focus counts as leaving is tested in playstop_page_test.py)
+    pg.evaluate("()=>{PlaybackApp._focusLeaves(true); PlaybackApp._leaveGrace(0)}")          # (the wait before a lost focus counts as leaving is tested in playstop_page_test.py)
     pg.evaluate("()=>PlaybackApp.setPlaying(true)"); pg.wait_for_timeout(200); assert playing() is True; print('playing:', playing())
     pg.evaluate(leave); pg.wait_for_timeout(200); assert playing() is False; print('clicked another tab (focus lost) -> playing:', playing())
     n=len(sent); pg.evaluate("()=>{window.__focus=true}"); pg.mouse.move(400,400); pg.mouse.move(430,420); pg.wait_for_timeout(300)
