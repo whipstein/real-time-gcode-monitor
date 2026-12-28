@@ -2224,7 +2224,9 @@
                  badgeAt: 0, settings: null, dlgOpen: false, wantGo: false, pickKey: '', noMatch: null, misfit: null, searching: null, pickAt: 0, pickStamp: '', repickWant: false, repickN: 0, retryAt: 0, retryN: 0,
                  okBy: {}, trk: C.liveTracker(), trkJob: null, lastState: '', printId: null, idleSeen: false, flushAt: 0, coast: null, coasted: false, coastRate: 0, coastedS: 0, clk: [], clkAt: 0, mult: [], errs: [], evSeen: 0, alarm: null, dismissed: '' };
   const LIVE_STALE_MS = 9000;                    // the plugin sends something at least every 2 s
-  const liveFresh = (now) => !!live.st && (now || performance.now()) - live.at < LIVE_STALE_MS;
+  // (a resting feed, the printer not printing, has let go of it: its last report stands until the next look)
+  const liveFresh = (now) => !!live.st && (live.link === 'resting' || (now || performance.now()) - live.at < LIVE_STALE_MS);
+  const liveUp = () => live.link === 'online' || live.link === 'resting';
 
   /* The clock's rate while the printer prints: the printer's own speed (its speed mode, as a percentage of the Standard speed the
      G-code's times are for), corrected by what everything it reports says about how fast it really goes (the tracker in core.js). */
@@ -2396,6 +2398,7 @@
     const word = { running: live.setup ? 'setting up' + (st.stage_text ? ' (' + st.stage_text + ')' : '') : where, paused: 'paused' + (where ? ' · ' + where : ''), prepare: 'preparing', finished: 'print finished',
                    idle: 'printer idle', failed: 'print stopped', unknown: 'waiting for status' }[st.state] || '';
     let text = 'Live' + (word ? ' · ' + word : ''), cls = '';
+    if (live.link === 'resting') text += ' \u00b7 not connected, looked at every ' + restEvery();
     if (dbg.on) text += ' · REC';
     if (st.state === 'running' && st.speed_pct > 0 && live.rate > 0) text += ' \u00b7 ' + (st.speed_name || 'speed') + ' \u00d7' + liveRateNow().toFixed(2);
     if (live.alarm) { text += ' \u00b7 ERROR' + (live.alarm.brief ? ': ' + live.alarm.brief : live.alarm.codes[0] ? ' ' + live.alarm.codes[0] : ''); cls = 'bad'; }
@@ -2478,7 +2481,7 @@
   }
   function renderPrinter() {
     const el = $('prn'), st = live.st;
-    if (!(live.on && live.link === 'online' && st && liveFresh() && prefs.printerCard !== false)) { el.hidden = true; return; }
+    if (!(live.on && liveUp() && st && liveFresh() && prefs.printerCard !== false)) { el.hidden = true; return; }
     el.hidden = false;                       // its place and size are fixed in the page's CSS: nothing here moves or resizes it
     const stage = st.stage_text || '';
     const word = { running: stage || 'Printing', prepare: stage ? 'Preparing \u00b7 ' + stage : 'Preparing', finished: 'Finished', idle: 'Idle',
@@ -2536,7 +2539,7 @@
      ERROR), and a different error brings it back. It is only drawn while Live is on and the status is fresh. */
   function renderAlarm() {
     const el = $('alarm');
-    const a = live.on && live.link === 'online' && live.st && liveFresh() ? C.liveAlarm(live.st) : null;
+    const a = live.on && liveUp() && live.st && liveFresh() ? C.liveAlarm(live.st) : null;
     live.alarm = a;
     if (!a) { live.dismissed = ''; el.hidden = true; return; }
     if (a.key === live.dismissed) { el.hidden = true; return; }
@@ -2552,6 +2555,12 @@
   /* why Live cannot reach the printer, in words: what the plugin's connection said, and for a printer that does not answer, the likely
      reason (an A1 or P1 answers only a few connections on the LAN: every OrcaSlicer window, Bambu Studio and Bambu Handy takes one). When
      the plugin could count the connections open to the printer from this computer, it says whose they are instead (live.crowd). */
+  /* a printer that is not printing is let go of (the plugin closes its connection, so OrcaSlicer and the others find a place) */
+  const restEvery = () => { const s = +live.every || 120; return s >= 120 ? Math.round(s / 60) + ' min' : s + ' s'; };
+  function restWhy() {
+    return 'The printer is not printing, so Live has let go of it: its connection is closed, to leave its few places to OrcaSlicer and the others. ' +
+      'Live looks again every ' + restEvery() + ', and at once when a print is sent from OrcaSlicer. What you see is its last report.';
+  }
   function liveWhy() {
     const d = live.detail || '';
     return 'The printer could not be reached: ' + d + '.' + (live.crowd ? ' ' + live.crowd : /did not answer|refused the connection|timed out|no data/i.test(d)
@@ -2565,7 +2574,7 @@
     const t = liveText();
     b.hidden = false; b.className = 'badge ' + t.cls; b.textContent = t.text;
     const notes = C.liveNotices(live.st);
-    b.title = (live.detail ? liveWhy() + '\n' : '') + (live.st && live.st.job ? 'Printer job: ' + live.st.job + '\n' : '') + (notes.length ? 'Printer messages (not errors: the print goes on): ' + notes.join('\n') + '\n' : '') + (live.alarm ? 'Error: ' + live.alarm.why.concat(live.alarm.codes).join('\n') + '\n' : '') + (live.st ? C.trackInfo(live.trk) : '') + (dbg.on ? '\nRecording debug data: ' + dbg.reps + ' reports, ' + (dbg.size / 1e6).toFixed(1) + ' MB' : '');
+    b.title = (live.detail ? liveWhy() + '\n' : '') + (live.link === 'resting' ? restWhy() + '\n' : '') + (live.st && live.st.job ? 'Printer job: ' + live.st.job + '\n' : '') + (notes.length ? 'Printer messages (not errors: the print goes on): ' + notes.join('\n') + '\n' : '') + (live.alarm ? 'Error: ' + live.alarm.why.concat(live.alarm.codes).join('\n') + '\n' : '') + (live.st ? C.trackInfo(live.trk) : '') + (dbg.on ? '\nRecording debug data: ' + dbg.reps + ' reports, ' + (dbg.size / 1e6).toFixed(1) + ' MB' : '');
     dbgRender();
   }
   function liveSet(on) {
@@ -2689,7 +2698,8 @@
     if (!live.on) return;                        // a straggler from a feed that was just switched off
     live.link = msg.link || 'online'; live.at = performance.now();
     if (live.link === 'offline') { live.detail = String(msg.detail || 'no reason given'); live.crowd = String(msg.crowd || ''); }   // (kept through the next try, until the printer answers)
-    if (live.link === 'online') {
+    if (live.link === 'resting') live.every = +msg.every || 0;
+    if (live.link === 'online' || live.link === 'resting') {     // (resting: the last report before Live let go of the printer)
       live.detail = ''; live.crowd = '';
       // a print that starts after one that ended is a new print, even with the same name and the same layers: look again
       const before = live.st && live.st.state;
@@ -3172,10 +3182,23 @@
   }
   function onCameraStatus(msg) {
     if (!pip.on || msg.link === 'off') return;
+    if (msg.link === 'resting') { pipRest(); return; }
     if (msg.link === 'online') { if (!pip.got) pipMessage('Connected, waiting for the first picture\u2026'); return; }
     pip.got = false;
     pipMessage({ connecting: 'Connecting to the camera\u2026', offline: 'The camera is unreachable, trying again\u2026',
                  permission: 'Waiting for your answer to OrcaSlicer\u2019s permission prompt (choose Yes)' }[msg.link] || '');
+  }
+  /* the plugin stopped the camera: the printer is not printing (Live let go of it). The box stays, saying so; it comes back by itself
+     when a print starts, or now with the button (it then runs a few minutes) */
+  function pipRest() {
+    camStreamStop(); cs.url = ''; pip.got = false;
+    if (vid.dec) vidStop();
+    const m = $('pipMsg'); m.textContent = '';
+    const d = document.createElement('div');
+    d.textContent = 'The printer is not printing: the camera is off, to leave the printer\u2019s connections free. It comes back when a print starts.';
+    const b = document.createElement('button'); b.id = 'pipWake'; b.textContent = 'Look now';
+    b.addEventListener('click', () => { send({ cmd: 'camera_start' }); pipMessage('Connecting to the camera\u2026'); });
+    d.appendChild(document.createElement('br')); d.appendChild(b); m.appendChild(d);
   }
   function onCameraError(msg) {
     if (!pip.on) { toast(msg.message || 'Camera: something went wrong', true); return; }

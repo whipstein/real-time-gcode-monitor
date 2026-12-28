@@ -92,9 +92,12 @@ assert 'another OrcaSlicer window records it' in other.recorders['p1'].describe(
 print('two copies: each printer has one recorder with a connection: ok')
 
 # a print starts: recorded once
-for L in range(1, 6):
-    push(layer_num=L); time.sleep(0.05)
-wait(lambda: first.recorders['p1'].rec and first.recorders['p1'].rec['rows'] >= 3, what='the print is recorded')
+# (reported again until it is recorded: reports pushed once, before the recorder's connection had subscribed, were lost: 1 run in 6)
+sent = {'L': 0}
+def recorded():
+    sent['L'] = sent['L'] % 5 + 1; push(layer_num=sent['L']); time.sleep(0.05)
+    return first.recorders['p1'].rec and first.recorders['p1'].rec['rows'] >= 3
+wait(recorded, what='the print is recorded')
 rid = first.recorders['p1'].rec['id']
 assert other.recorders['p1'].rec is None and len(recs()) == 1, recs()
 print('a print recorded by that copy alone: ok')

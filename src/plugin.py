@@ -1888,6 +1888,17 @@ def active_printer(raw):
     printers, active = printers_of(raw)
     return next((dict(p) for p in printers if p["id"] == active), {})
 BAMBU_PORT = 8883
+# A printer that is not printing is let go of: its connection closed, looked at again now and then. An A1 or P1 answers only a few
+# connections, and a printer held for days by idle feeds (Live in two windows, the background recorders, the camera) is one OrcaSlicer
+# could not reach to send a print: Matt rebooted his X2D twice for it (28 Dec).
+REST_STATES = ("idle", "finished", "failed")      # not printing (a paused print is printing; a state not known yet is not let go of)
+REST_AFTER_S = 120.0                 # not printing for this long: the connection is closed (the feed "rests"; the finish is seen first)
+REST_CHECK_S = 120.0                 # a resting Live feed looks again this often (a look: connect, one report, close)
+REST_CHECK_BG_S = 300.0              # a resting background recorder's feed
+REST_WAKE_HOLD_S = 300.0             # a print sent from OrcaSlicer: the feeds to that printer connect at once and stay at least this long
+CHECK_WAIT_S = 20.0                  # a look with no state from the printer in this long ends (and the feed rests again)
+RETRY_SLOW_AFTER = 10                # a printer unreachable this many times in a row is tried every RETRY_SLOW_S (not every 30 s)
+RETRY_SLOW_S = 120.0
 LIVE_HEARTBEAT = 2.0                 # the page treats a feed that is silent for longer as offline
 LIVE_REQUEST_EVERY = 120.0           # ask for a full status report now and then (the printer sends changes)
 # the Live debug recording: what each message from the printer carried, and when it arrived (the page keeps it, see "debug" in app.js)
@@ -2317,10 +2328,16 @@ class LiveFeed(threading.Thread):
     PERMISSION_RETRY = 4.0           # seconds between attempts while OrcaSlicer's permission prompt may be open
     PERMISSION_TRIES = 12
 
-    def __init__(self, cfg, post, tls=True, port=BAMBU_PORT):
+    def __init__(self, cfg, post, tls=True, port=BAMBU_PORT, rest_check=REST_CHECK_S):
         super().__init__(daemon=True, name="playback-live")
         self.cfg, self.post, self.tls, self.port = dict(cfg), post, tls, port
         self.stop_event = threading.Event()
+        self.rest_check = float(rest_check)         # how often a resting feed looks again (see REST_STATES)
+        self.wake_event = threading.Event()         # a print was sent to the printer: look now
+        self.hold_until = 0.0                       # (and stay connected until then)
+        self.resting = False                        # no connection: the printer is not printing
+        self.rest_since = 0.0
+        self.looks = 0                              # looks made while resting (for the diagnostics and the tests)
         self.report = {}
         self._last, self._last_post = None, 0.0
         self.debug = False                          # the page is recording: each post carries what the messages since the last one held
@@ -2333,6 +2350,22 @@ class LiveFeed(threading.Thread):
 
     def stop(self):
         self.stop_event.set()
+        self.wake_event.set()
+
+    def wake(self, hold=REST_WAKE_HOLD_S):
+        """A print is on its way to the printer: a resting feed connects now, and no feed lets go of the printer for `hold` seconds."""
+        self.hold_until = max(self.hold_until, time.time() + hold)
+        self.wake_event.set()
+
+    def _rest(self):
+        """Wait, with no connection, until it is time to look again (or the feed is woken or stopped). -> True when woken."""
+        end = time.time() + self.rest_check
+        while not self.stop_event.is_set() and time.time() < end:
+            if self.wake_event.wait(min(1.0, max(0.0, end - time.time()))):
+                break
+        woken = self.wake_event.is_set() and not self.stop_event.is_set()
+        self.wake_event.clear()
+        return woken
 
     def _post(self, message):
         if not self.stop_event.is_set():          # a stopped feed says nothing more, even if it was mid-connect
@@ -2472,15 +2505,28 @@ class LiveFeed(threading.Thread):
 
     def run(self):
         delay = self.RETRY_START
-        refused = 0
+        refused, fails, look = 0, 0, False
         while not self.stop_event.is_set():
-            self._post({"cmd": "live_status", "link": "connecting"})
+            if not look:                                   # (a look while resting is not shown: the page keeps "not printing")
+                self._post({"cmd": "live_status", "link": "connecting"})
             try:
                 try:
-                    self.session()
+                    ended = self.session(look=look)
                 except PermissionError as exc:             # a refusal outside the connect steps (talking to the printer)
                     raise MqttPermissionError("talking to the printer", exc) from exc
-                delay, refused = self.RETRY_START, 0
+                delay, refused, fails = self.RETRY_START, 0, 0
+                if ended == "rest":
+                    # not printing: the connection is closed (session's finally). The page keeps the last report; looked at again later
+                    if not self.resting:
+                        self.resting, self.rest_since = True, time.time()
+                    self._post(dict(self.status(), link="resting", every=int(self.rest_check)))
+                    look = not self._rest()                # (woken by a send: connect for real, and stay)
+                    if look:
+                        self.looks += 1
+                    else:
+                        self.resting = False
+                    continue
+                look = False
             except MqttAuthError as exc:
                 self._post({"cmd": "live_error", "fatal": True, "message": str(exc)})
                 return
@@ -2506,8 +2552,10 @@ class LiveFeed(threading.Thread):
                 if crowd:
                     msg["crowd"] = crowd
                 self._post(msg)
+                fails += 1
+                look, self.resting = False, False
             self.stop_event.wait(delay)
-            delay = min(30.0, delay * 1.7)
+            delay = min(30.0 if fails < RETRY_SLOW_AFTER else RETRY_SLOW_S, delay * 1.7)
 
     def crowd(self):
         """Who else holds the printer's connections from this computer, in words (see printer_links): made at most every LINKS_EVERY_S."""
@@ -2516,7 +2564,10 @@ class LiveFeed(threading.Thread):
             self._crowd = (now, links_text(printer_links(self.cfg.get("host"), self.port), str(self.cfg.get("name") or "")))
         return self._crowd[1]
 
-    def session(self):
+    def session(self, look=False):
+        """One connection to the printer, until it fails, the feed is stopped, or the printer has not printed for REST_AFTER_S
+        (-> "rest"). A look (`look`, while resting) says nothing to the page unless the printer prints: it ends -> "rest" as soon as
+        the printer's state says it does not (or none came in CHECK_WAIT_S)."""
         cfg = self.cfg
         mqtt = MiniMqtt(cfg["host"], self.port, "bblp", cfg["code"], "playback-" + uuid.uuid4().hex[:10], tls=self.tls)
         mqtt.connect()
@@ -2529,7 +2580,10 @@ class LiveFeed(threading.Thread):
             asked = time.time()
             self.report, self.chamber, self.duct = {}, None, {"mode": None, "right": None}
             self.nozzles, self.active_nozzle = {}, None
-            self.emit(force=True)
+            began = time.time()
+            idle_since = None
+            if not look:
+                self.emit(force=True)
             while not self.stop_event.is_set():
                 mqtt.read_some()
                 while True:
@@ -2550,15 +2604,30 @@ class LiveFeed(threading.Thread):
                         if self.debug:
                             self.note_raw(body, time.time())
                         self.absorb(body)
-                        self.emit()
+                        if not look:
+                            self.emit()
                 mqtt.tick()
                 now = time.time()
+                state = self.status()["state"]
+                if look:
+                    if state in REST_STATES or (state == "unknown" and now - began > CHECK_WAIT_S):
+                        return "rest"
+                    if state != "unknown":                 # it prints: an ordinary connection from here on
+                        look, self.resting = False, False
+                        self.emit(force=True)
+                if state in REST_STATES:
+                    idle_since = idle_since or now
+                else:
+                    idle_since = None
+                if idle_since and now - idle_since >= REST_AFTER_S and now >= self.hold_until:
+                    return "rest"
                 if now - asked > LIVE_REQUEST_EVERY:
                     mqtt.publish(request_topic, ask)
                     asked = now
                 if now - mqtt.last_rx > mqtt.keepalive * 3:
                     raise MqttError("no data from the printer")
-                self.emit()                           # heartbeat
+                if not look:
+                    self.emit()                       # heartbeat
         finally:
             mqtt.close()
 
@@ -2652,6 +2721,24 @@ def feed_others(key, folder=FEED_DIR, me=None, now=None):
         elif now - at <= FEED_STALE_S and c.get("kind") in ("live", "rec"):
             out.append({"kind": c["kind"], "me": str(c.get("me") or ""), "at": at})
     return out
+
+
+def feed_wake(key, folder=FEED_DIR):
+    """A print was sent to the printer from this OrcaSlicer: the other windows' feeds to it connect now (see LiveFeed.wake)."""
+    try:
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, key + ".wake"), "w", encoding="utf-8") as handle:
+            handle.write(str(time.time()))
+    except OSError:
+        pass
+
+
+def feed_woken(key, folder=FEED_DIR):
+    """When a print was last sent to the printer from any OrcaSlicer window (0 when never)."""
+    try:
+        return os.path.getmtime(os.path.join(folder, key + ".wake"))
+    except OSError:
+        return 0.0
 
 
 def feed_role(following, owning, others, me=None):
@@ -2934,6 +3021,7 @@ class Recorder:
                 return
         self.died = 0.0
         self.feed = LiveFeed(self.cfg, self._feed_post)
+        self.feed.rest_check = REST_CHECK_BG_S                     # (a recorder's feed looks less often than the tab's while resting)
         self.feed.name = "playback-rec-" + self.pid
         self.feed.start()
 
@@ -3154,7 +3242,8 @@ class Recorder:
             own = self.feed is not None and self.feed.is_alive()
             rec = self.rec
             elsewhere = ("another OrcaSlicer window follows it live" if any(o["kind"] == "live" for o in self.others) else "another OrcaSlicer window records it")
-            text = (f"{self.cfg.get('name') or self.pid} ({self.pid}): " + ("own feed " + (self.link or "starting") if own else "no feed: " + elsewhere if self.role == "yield"
+            text = (f"{self.cfg.get('name') or self.pid} ({self.pid}): " + ("own feed " + ("resting: not printing, no connection (looked at every "
+                                                                                   + f"{int(self.feed.rest_check // 60)} min)" if self.link == "resting" else self.link or "starting") if own else "no feed: " + elsewhere if self.role == "yield"
                                                                            else "via the tab's Live feed, once " + elsewhere.replace("records", "lets go of") if self.passive
                                                                            else "via the tab's Live feed" if self.link == "tab" else "no feed")
                     + (f", gave up: {self.error}" if self.error else "") + f", {self.reports} reports")
@@ -3170,6 +3259,7 @@ class Recorder:
 # camera: the printer's own picture, for the picture-in-picture
 # --------------------------------------------------------------------------- #
 CAMERA_PORT = 6000
+CAMERA_IDLE_S = 300.0                # the camera of a printer that is not printing (Live resting) is stopped once it has run this long
 CAMERA_MAX_FRAME = 4 * 1024 * 1024
 
 
@@ -5498,6 +5588,8 @@ class PlaybackPage(orca.pages.PagesPluginCapabilityBase):
         self.recorders, self.bg_lock, self.bg_stop, self.bg_thread = {}, threading.RLock(), threading.Event(), None
         self.feed_pid, self.fg_learning, self.bg_state = "", False, "not started"
         self.live_key, self.live_claimed = "", 0.0        # the printer this window follows live, as claimed in FEED_DIR (see feed_claim)
+        self.camera_at, self.cam_rested = 0.0, False      # when the camera was started; stopped because the printer is not printing
+        self.woke_seen = {}                               # printer key -> the send (feed_woken) its feeds here were woken for
         global _PAGE
         _PAGE = self
 
@@ -5660,6 +5752,17 @@ class PlaybackPage(orca.pages.PagesPluginCapabilityBase):
             feed.stop()
             self.bg_sync()
 
+    def camera_rest(self, msg=None):
+        """The camera while the printer the tab follows is not printing (the Live feed rests): stopped once it has run CAMERA_IDLE_S
+        (a camera turned on to look at an idle printer runs that long), and started again when the printer prints."""
+        link = (msg or {}).get("link") if msg is not None else ("resting" if self.feed is not None and self.feed.resting else "")
+        if link == "resting" and self.camera is not None and time.time() - getattr(self, "camera_at", 0.0) >= CAMERA_IDLE_S:
+            self.camera_stop()
+            self.cam_rested = True
+            self.post({"cmd": "camera_status", "link": "resting"})
+        elif link == "online" and getattr(self, "cam_rested", False) and not self.tab["away"]:
+            self.camera_start()
+
     def _live_post(self, msg):
         """The tab's Live feed: to the page, and to the printer's recorder (marked when the tab learns from it itself, so it is not learned twice)."""
         rec = getattr(self, "recorders", {}).get(getattr(self, "feed_pid", ""))
@@ -5672,6 +5775,11 @@ class PlaybackPage(orca.pages.PagesPluginCapabilityBase):
             except Exception:
                 pass
         self.post(msg)
+        if isinstance(msg, dict) and msg.get("cmd") == "live_status" and msg.get("link") in ("resting", "online") and (msg.get("link") == "resting" or getattr(self, "cam_rested", False)):
+            try:
+                self.camera_rest(msg)
+            except Exception:
+                pass
 
     # ---- background learning ------------------------------------------------
     def bg_begin(self):
@@ -5727,6 +5835,41 @@ class PlaybackPage(orca.pages.PagesPluginCapabilityBase):
         with self.bg_lock:
             if not self.bg_stop.is_set():
                 self._feed_roles(self._following())
+                self._wakes()
+        try:
+            self.camera_rest()
+        except Exception:
+            pass
+
+    def _feeds_to(self, key):
+        """This window's feeds to the printer: the tab's Live feed and the printer's recorder's own."""
+        feeds = [r.feed for r in list(self.recorders.values()) if r.fkey == key and r.feed is not None]     # (no lock: also from the UI thread)
+        if self.feed is not None and feed_key(self.feed.cfg) == key:
+            feeds.append(self.feed)
+        return feeds
+
+    def wake_printer(self, dev):
+        """A print was just sent to the printer (its serial): this window's feeds to it connect now, and the other windows' at their next look."""
+        key = feed_key({"serial": dev})
+        if not dev or key == "x":
+            return
+        feed_wake(key)
+        self.woke_seen[key] = feed_woken(key)
+        for feed in self._feeds_to(key):
+            feed.wake()
+
+    def _wakes(self):
+        """Prints sent from another OrcaSlicer window: the feeds here to that printer wake too (call with bg_lock)."""
+        keys = {r.fkey for r in self.recorders.values()} | ({feed_key(self.feed.cfg)} if self.feed is not None else set())
+        for key in keys:
+            at = feed_woken(key)
+            if at and at != self.woke_seen.get(key):
+                first = key not in self.woke_seen
+                self.woke_seen[key] = at
+                if first and time.time() - at > REST_WAKE_HOLD_S:
+                    continue                        # (an old send, from before this window looked)
+                for feed in self._feeds_to(key):
+                    feed.wake(hold=max(0.0, REST_WAKE_HOLD_S - (time.time() - at)))
 
     def bg_on(self, prefs=None):
         prefs = prefs or self.prefs()
@@ -5857,7 +6000,11 @@ class PlaybackPage(orca.pages.PagesPluginCapabilityBase):
                + (f" ({self.tab['why']})" if self.tab["why"] else "")]
         out.extend("  " + line for line in self.tab["log"][-6:])
         for label, feed in (("Live feed (printer status)", self.feed), ("camera feed", self.camera)):
-            out.append(f"{label}: " + ("running" if feed is not None and feed.is_alive() else "not running"))
+            out.append(f"{label}: " + ("running" if feed is not None and feed.is_alive() else "not running")
+                       + (f" (resting since {time.strftime('%H:%M:%S', time.localtime(feed.rest_since))}: the printer is not printing, no connection;"
+                          f" {feed.looks} looks since)" if getattr(feed, "resting", False) else ""))
+        if getattr(self, "cam_rested", False):
+            out.append("camera: stopped while the printer is not printing (it comes back when a print starts)")
         out.append("background learning: " + getattr(self, "bg_state", "not started"))
         recs = list(getattr(self, "recorders", {}).values())
         out.extend("  " + rec.describe() for rec in recs)
@@ -5890,6 +6037,7 @@ class PlaybackPage(orca.pages.PagesPluginCapabilityBase):
             return
         self.camera_stop()
         self.camera = CameraFeed(cfg, self.post, hub=camera_hub())
+        self.camera_at, self.cam_rested = time.time(), False
         self.camera.start()
 
     def camera_stop(self):
@@ -6002,6 +6150,7 @@ class PlaybackPage(orca.pages.PagesPluginCapabilityBase):
                     self.camera.why = str(msg.get("why") or "")[:160]
             elif cmd == "camera_stop":
                 self.camera_stop()
+                self.cam_rested = False
                 self.post({"cmd": "camera_status", "link": "off"})
             elif cmd in ("camera_pause", "camera_resume"):
                 if self.camera is not None:
@@ -6264,6 +6413,10 @@ class PlaybackPage(orca.pages.PagesPluginCapabilityBase):
                 except Exception:
                     pass
                 job, dev = getattr(ctx, "name", ""), str(getattr(ctx, "device_id", "") or "")             # (device_id: the serial of the printer it went to)
+                try:
+                    self.wake_printer(dev)            # (a feed resting while the printer was idle: the print is coming, connect now)
+                except Exception:
+                    pass
                 sent = tag_sent(job, getattr(ctx, "source", ""), len(imported), prefer=plates[0] if plates else None, dev=dev)     # this slice is what was sent: keep it
                 if worker is not None and worker.is_alive():
                     threading.Thread(target=self.retie_when_found, args=(worker, plates, job, dev), daemon=True, name="playback-retie").start()

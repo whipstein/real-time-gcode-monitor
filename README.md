@@ -36,6 +36,7 @@ Each move is timed by a motion planner that models acceleration and cornering. T
 - Export: videos (MP4, WebM, GIF) of the whole print, the current layer, a range of layers, the time between two events or any time span, at a chosen speed, size and frame rate; pictures (PNG, JPEG, WebP) of the 3D view or of the whole window with its panels
 - Also opens `.gcode` and `.gcode.3mf` files directly
 - **Live**: follows a print that is running on a Bambu Lab printer. The preview stays on the layer and percent the printer reports, so you can watch the print here instead of the camera (see [Live](#live))
+- **Idle printers are let go of**: two minutes after a printer stops printing, Live and background learning close their connection to it (a printer answers only a few, and OrcaSlicer needs one to send a print). Live looks again every 2 minutes, background learning every 5, and sending a print from OrcaSlicer connects again at once. While it rests the badge says *not connected, looked at every 2 min*, the printer card shows the last report, and the camera is off (*Look now* in its box shows it for a few minutes); it all comes back when a print starts.
 
 ## Install
 
