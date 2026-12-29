@@ -6065,7 +6065,7 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
     if (live.st) L.push('printer\u2019s job: \u201c' + (live.st.job || '') + '\u201d, file \u201c' + (live.st.file || '') + '\u201d' + (live.st.origin ? ', a ' + live.st.origin + ' print' : '') +
                         (live.noMatch ? '; no slice found: ' + (live.noMatch.reason || '') + (live.retryAt > 0 ? ' (looking again, try ' + (live.retryN + 1) + ' of ' + LIVE_PICK_RETRIES + ')' : live.retryN ? ' (looked again ' + live.retryN + ' time(s))' : '') + (live.blank ? '; nothing is shown (no other print in its place)' : '') : ''));
     if (live.settings && Array.isArray(live.settings.printers)) L.push('printer: ' + printerName() + ' (' + printerId() + '), ' + live.settings.printers.length + ' saved; learned timing and the Cam view are kept for each');
-    L.push('in view: ' + (away ? 'NO (away since ' + clock(Date.now() - (performance.now() - awayAt)) + ')' : 'yes') + '; Live ' + (live.on ? 'on (' + live.link + (live.detail ? ': ' + live.detail : '') + (live.crowd ? '; ' + live.crowd : '') + ')' : 'off') + '; camera ' + (pip.on ? 'on' + (pip.held ? ' (stopped: ' + (pip.held === 'focus' ? 'another window in use' : 'not watched for ' + Math.round(camWatchMs / 60000) + ' min') + ')' : '') + (camKind() ? ', ' + camKind() : '') : 'off'));
+    L.push('in view: ' + (away ? 'NO (away since ' + clock(Date.now() - (performance.now() - awayAt)) + ')' : 'yes') + '; Live ' + (live.on ? 'on (' + live.link + (live.detail ? ': ' + live.detail : '') + (live.crowd ? '; ' + live.crowd : '') + ')' : 'off') + '; camera ' + (pip.on ? 'on' + (pip.held ? ' (stopped: ' + 'another window in use' + ')' : '') + (camKind() ? ', ' + camKind() : '') : 'off'));
     if (pip.on || cs.records) L.push('camera stream: ' + (cs.ctl ? 'reading' : 'not reading') + ', ' + cs.records + ' pictures, ' + (cs.bytes / 1e6).toFixed(1) + ' MB' + (cs.failed ? '; failed: ' + cs.failed + ' (pictures over messages, a few)' : ''));
     if (pip.on || vid.fed || vid.errors) L.push('camera: ' + ($('pipMsg').textContent ? 'says \u201c' + $('pipMsg').textContent + '\u201d; ' : '') + (vid.fed || vid.errors || vid.unsupported ?
         'video ' + (vid.codec || '?') + ', WebCodecs ' + (typeof VideoDecoder !== 'undefined' ? 'yes' : 'NO') + ' (secure context ' + window.isSecureContext + '), ' + vid.fed + ' fed, ' + vid.drawn + ' drawn, ' + vid.dropped + ' dropped, ' +
@@ -6328,7 +6328,7 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
   /* The plugin reads the printer's camera and sends pictures ({cmd:'camera_frame', data: base64 JPEG}); the newest one is shown
      in a box over the 3D view that can be dragged and resized (its place is remembered). No pictures are asked for while
      the tab is hidden. */
-  const pip = { on: false, ratio: 16 / 9, got: false, paused: false, lastAt: 0, timer: 0, kinds: {}, held: null, rested: false, watchAt: 0, blurAt: 0 };
+  const pip = { on: false, ratio: 16 / 9, got: false, paused: false, lastAt: 0, timer: 0, kinds: {}, held: null, rested: false, blurAt: 0 };
   const pipEl = $('pip');
   const clearSelection = () => { const sel = window.getSelection && window.getSelection(); if (sel && sel.rangeCount) sel.removeAllRanges(); };
   $('stage').addEventListener('pointerdown', (e) => {
@@ -6356,25 +6356,23 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
   /* Video cameras (X1, H2, P2, X2 series) and the printer's network. Matt, 28 Dec: twice in two days his X2D's network locked up, for
      OrcaSlicer, Home Assistant and the plugin alike, while this window streamed its camera all print long (since build 115 a window in sight
      but not in use keeps going). Such a camera now streams only while this window is the one in use: a few seconds after the focus goes
-     elsewhere it stops, and it comes back with the focus. And it stops after camWatchMs unless the camera box is used (the pointer over it, a
-     click), with a button to keep watching. The printer card and Live are not limited (one small connection). Cameras that send pictures
-     (A1, P1) are not limited either. */
+     elsewhere it stops, and it comes back with the focus. While the window is in use it runs as long as the box is open (build 118 also
+     stopped it after 5 minutes unless the box was used; Matt did not want that: "I don't want the camera to shut off unless I switch
+     windows"). The printer card and Live are not limited (one small connection). Cameras that send pictures (A1, P1) are not limited either. */
   const CAM_FOCUS_MS = 4000;
-  let camWatchMs = 5 * 60 * 1000;
   const camFocused = () => document.hasFocus() && !document.hidden;
   const camKind = () => pip.kinds[printerId()] || '';          // (known once the printer's camera has been online: kept per printer)
   const camLimited = () => camKind() === 'rtsp';
-  function camStart() {                                        // every start of the camera: a hold ends, the watch clock starts again
-    pip.held = null; pip.rested = false; pip.blurAt = 0; pip.watchAt = performance.now();
+  function camStart() {                                        // every start of the camera: a hold ends
+    pip.held = null; pip.rested = false; pip.blurAt = 0;
     send({ cmd: 'camera_start' });
   }
-  function camHold(why) {
+  function camHold(why) {                                      // (why: 'focus', the only one)
     pip.held = why; pip.blurAt = 0;
     camStreamStop(); cs.url = ''; pip.got = false;
     if (vid.dec) vidStop();
     send({ cmd: 'camera_stop' });                              // the plugin closes its connection to the camera
-    if (why === 'focus') pipNotice('The camera is paused while you use another window, to spare the printer\u2019s network. It comes back when you click in this window.', 'Watch now');
-    else pipNotice('The camera stopped after ' + Math.round(camWatchMs / 60000) + ' minutes, to spare the printer\u2019s network.', 'Keep watching');
+    pipNotice('The camera is paused while you use another window, to spare the printer\u2019s network. It comes back when you click in this window.', 'Watch now');
   }
   function camResume() {
     pip.got = false; pip.lastAt = performance.now();
@@ -6388,10 +6386,8 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
     if (!camLimited()) return;
     if (camFocused()) pip.blurAt = 0;
     else if (!pip.blurAt) pip.blurAt = now;
-    else if (now - pip.blurAt >= CAM_FOCUS_MS - 100) { camHold('focus'); return; }      // (checked once a second: a tick early rather than one late)
-    if (now - pip.watchAt >= camWatchMs) camHold('watch');
+    else if (now - pip.blurAt >= CAM_FOCUS_MS - 100) camHold('focus');      // (checked once a second: a tick early rather than one late)
   }
-  for (const ev of ['pointermove', 'pointerdown', 'wheel']) pipEl.addEventListener(ev, () => { if (!pip.held) pip.watchAt = performance.now(); }, { passive: true });
   window.addEventListener('focus', () => camCheck());
   window.addEventListener('blur', () => { if (pip.on && !pip.held && !pip.blurAt) pip.blurAt = performance.now(); });      // (from when the focus went)
   function pipShow(on) {
@@ -7734,7 +7730,7 @@ window.PLAYBACK_ABOUT = {"version": "2.0.0", "entries": [{"version": "2.0.0", "d
                          _viewSave: viewSave, _viewClear: viewClear, _pipAvoid: pipAvoid,
                          _learnFlush(why) { learnFlush(why || 'test'); }, _retime() { retimeJob(); },
                          _gx() { return Object.assign({}, gx); }, _bgl() { return { busy: bgl.busy, mode: bgl.mode, last: bgl.last, log: bgl.log.slice(), asked: bgl.asked, timer: !!bgl.timer }; }, _bgKick: bgKick,
-                         _camWatch(ms) { if (ms !== undefined) camWatchMs = ms; return camWatchMs; }, _pip() { return { held: pip.held, kind: camKind(), rested: pip.rested, on: pip.on }; },
+                         _pip() { return { held: pip.held, kind: camKind(), rested: pip.rested, on: pip.on }; },
                          _cs() { return { reading: !!cs.ctl, records: cs.records, bytes: cs.bytes, failed: cs.failed, url: cs.url }; },
                          _vid() { return { drawn: vid.drawn, fed: vid.fed, dropped: vid.dropped, errors: vid.errors, last: vid.last, codec: vid.codec, on: !!vid.dec, w: $('pipVid').width, h: $('pipVid').height, shown: !$('pipVid').hidden }; },
                          _viewLit() { return ['vIso', 'vTop', 'vFront', 'vMine', 'vCam'].filter((id) => $(id).classList.contains('on')); },

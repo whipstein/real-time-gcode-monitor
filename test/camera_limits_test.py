@@ -3,7 +3,7 @@ Assistant and the plugin alike, while a window streamed its video camera all pri
 1. The plugin: a camera stream that keeps dropping is tried less and less often, and after RETRY_SLOW_AFTER drops in a row every
    RETRY_SLOW_S; one that ran steadily for CAMERA_STEADY_S and then broke is reconnected quickly.
 2. The page: a video camera (rtsp) stops a few seconds after the window stops being the one in use, and comes back with the focus; it
-   stops after a while unless the camera box is used, with a button to keep watching; a camera that sends pictures (jpeg) is not limited;
+   runs on, with no time limit, while the window is in use (Matt, after build 118); a camera that sends pictures (jpeg) is not limited;
    nor is one the plugin stopped because the printer is not printing.
 Browser test for part 2; run after `python3 build.py`."""
 import sys, os, json, types, time, tempfile, shutil, importlib.util
@@ -89,25 +89,19 @@ with sync_playwright() as p:
     assert 'Connecting to the camera' in msg(), msg()
     print('a video camera: paused while another window is in use, back with the focus: ok')
 
-    # ---- not watched: stops after a while; the button starts it again; the pointer over the box keeps it going
+    # ---- in use, it runs as long as the box is open (no time limit: Matt, after build 118); "Watch now" starts a paused one at once
     post({'cmd': 'camera_status', 'link': 'online', 'kind': 'rtsp'})
-    ev("()=>PlaybackApp._camWatch(2500)")
-    n = len(sent); pg.wait_for_timeout(3600)
-    assert cmds(n) == ['camera_stop'] and ev("()=>PlaybackApp._pip().held") == 'watch', cmds(n)
-    assert 'The camera stopped after' in msg() and ev("()=>document.getElementById('pipWake').textContent") == 'Keep watching', msg()
-    n = len(sent); pg.click('#pipWake'); pg.wait_for_timeout(150)
+    n = len(sent); pg.wait_for_timeout(7000)
+    assert cmds(n) == [] and ev("()=>PlaybackApp._pip().held") is None, ('in use, the pointer elsewhere: it goes on', cmds(n))
+    n = len(sent); focus(False); pg.wait_for_timeout(5200)
+    assert cmds(n) == ['camera_stop'] and ev("()=>document.getElementById('pipWake').textContent") == 'Watch now', cmds(n)
+    n = len(sent); pg.click('#pipWake'); pg.wait_for_timeout(150)            # (the button itself: the focus is still elsewhere here)
     assert cmds(n) == ['camera_start'] and ev("()=>PlaybackApp._pip().held") is None, cmds(n)
-    post({'cmd': 'camera_status', 'link': 'online', 'kind': 'rtsp'})
-    box = ev("()=>{const r=document.getElementById('pip').getBoundingClientRect(); return [r.x + r.width/2, r.y + r.height/2];}")
-    n = len(sent)
-    for i in range(9):
-        pg.mouse.move(box[0] + (i % 3) * 5, box[1]); pg.wait_for_timeout(500)
-    assert cmds(n) == [], ('the pointer over the camera box: watched', cmds(n))
+    focus(True)
     pg.mouse.move(5, 790)
-    print('not watched: stops after a while, "Keep watching" starts it, the pointer over it keeps it: ok')
+    print('in use: no time limit; "Watch now" starts it: ok')
 
     # ---- a camera that sends pictures (A1, P1): not limited
-    ev("()=>PlaybackApp._camWatch(300000)")
     post({'cmd': 'camera_status', 'link': 'online', 'kind': 'jpeg'})
     n = len(sent); focus(False); pg.wait_for_timeout(5500)
     assert cmds(n) == [], ('a picture camera goes on', cmds(n))
