@@ -64,7 +64,8 @@ pic = lambda: rd.next()
 for _ in range(50):
     if hub.readers(): break
     time.sleep(0.05)
-assert wait_for(q, lambda m: m.get('link') == 'online')['cmd'] == 'camera_status'
+_on = wait_for(q, lambda m: m.get('link') == 'online')
+assert _on['cmd'] == 'camera_status' and _on.get('kind') == 'jpeg', _on      # (the page limits video cameras only)
 stub.wait_client(); assert stub.auth[0] == mod.camera_auth_packet('bblp', CODE), 'the stub got the real sign-in'
 first = jpeg(filler=300); stub.send(first, pieces=7)             # in pieces
 k, h, d = pic(); assert k == 'J' and d == first, 'a picture arrives intact, over the stream'

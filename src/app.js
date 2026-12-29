@@ -2194,10 +2194,11 @@
       live.link = 'connecting'; live.at = now; live.badgeAt = 0;
       send({ cmd: 'live_start', debug: dbg.on }); renderLiveBadge();
     }
-    if (pip.on) {
+    if (pip.on && pip.held === 'focus' && camLimited() && !camFocused()) pipTimerStart();      // (in sight again, but still not the window in use: the camera stays paused)
+    else if (pip.on) {
       pip.paused = false; pip.got = false; pip.lastAt = now;
       pipMessage('Reconnecting to the camera\u2026'); pipTimerStart();
-      send({ cmd: 'camera_start' });
+      camStart();
     }
     if (pendingSent) { const sent = pendingSent; pendingSent = null; onPrintSent(sent, true); }
   }
@@ -2727,7 +2728,7 @@
       const after = live.after;
       live.wantGo = false; closeLiveDialog();
       if (after === 'live') liveSet(true);
-      else if (after === 'camera') { if (pip.on) send({ cmd: 'camera_start' }); else pipShow(true); }
+      else if (after === 'camera') { if (pip.on) camStart(); else pipShow(true); }
     }
   }
   /* ------------------------------------------------------------------ problem report */
@@ -2748,7 +2749,7 @@
     if (live.st) L.push('printer\u2019s job: \u201c' + (live.st.job || '') + '\u201d, file \u201c' + (live.st.file || '') + '\u201d' + (live.st.origin ? ', a ' + live.st.origin + ' print' : '') +
                         (live.noMatch ? '; no slice found: ' + (live.noMatch.reason || '') + (live.retryAt > 0 ? ' (looking again, try ' + (live.retryN + 1) + ' of ' + LIVE_PICK_RETRIES + ')' : live.retryN ? ' (looked again ' + live.retryN + ' time(s))' : '') + (live.blank ? '; nothing is shown (no other print in its place)' : '') : ''));
     if (live.settings && Array.isArray(live.settings.printers)) L.push('printer: ' + printerName() + ' (' + printerId() + '), ' + live.settings.printers.length + ' saved; learned timing and the Cam view are kept for each');
-    L.push('in view: ' + (away ? 'NO (away since ' + clock(Date.now() - (performance.now() - awayAt)) + ')' : 'yes') + '; Live ' + (live.on ? 'on (' + live.link + (live.detail ? ': ' + live.detail : '') + (live.crowd ? '; ' + live.crowd : '') + ')' : 'off') + '; camera ' + (pip.on ? 'on' : 'off'));
+    L.push('in view: ' + (away ? 'NO (away since ' + clock(Date.now() - (performance.now() - awayAt)) + ')' : 'yes') + '; Live ' + (live.on ? 'on (' + live.link + (live.detail ? ': ' + live.detail : '') + (live.crowd ? '; ' + live.crowd : '') + ')' : 'off') + '; camera ' + (pip.on ? 'on' + (pip.held ? ' (stopped: ' + (pip.held === 'focus' ? 'another window in use' : 'not watched for ' + Math.round(camWatchMs / 60000) + ' min') + ')' : '') + (camKind() ? ', ' + camKind() : '') : 'off'));
     if (pip.on || cs.records) L.push('camera stream: ' + (cs.ctl ? 'reading' : 'not reading') + ', ' + cs.records + ' pictures, ' + (cs.bytes / 1e6).toFixed(1) + ' MB' + (cs.failed ? '; failed: ' + cs.failed + ' (pictures over messages, a few)' : ''));
     if (pip.on || vid.fed || vid.errors) L.push('camera: ' + ($('pipMsg').textContent ? 'says \u201c' + $('pipMsg').textContent + '\u201d; ' : '') + (vid.fed || vid.errors || vid.unsupported ?
         'video ' + (vid.codec || '?') + ', WebCodecs ' + (typeof VideoDecoder !== 'undefined' ? 'yes' : 'NO') + ' (secure context ' + window.isSecureContext + '), ' + vid.fed + ' fed, ' + vid.drawn + ' drawn, ' + vid.dropped + ' dropped, ' +
@@ -2960,7 +2961,7 @@
     if (camV.on && !mine) { if (camViewOk()) camViewReset(); else frame(startView()); }      // (where the new printer's camera is)
     const s = live.settings;
     if (wasLive && s.host && s.serial && s.has_code) { liveSet(true); if (back) trackerBack(back.mon); }
-    if (wasCam && s.host && s.has_code) send({ cmd: 'camera_start' });
+    if (wasCam && s.host && s.has_code) camStart();
     renderLiveBadge();
     toast('Following ' + printerName());
   }
@@ -3011,7 +3012,7 @@
   /* The plugin reads the printer's camera and sends pictures ({cmd:'camera_frame', data: base64 JPEG}); the newest one is shown
      in a box over the 3D view that can be dragged and resized (its place is remembered). No pictures are asked for while
      the tab is hidden. */
-  const pip = { on: false, ratio: 16 / 9, got: false, paused: false, lastAt: 0, timer: 0 };
+  const pip = { on: false, ratio: 16 / 9, got: false, paused: false, lastAt: 0, timer: 0, kinds: {}, held: null, rested: false, watchAt: 0, blurAt: 0 };
   const pipEl = $('pip');
   const clearSelection = () => { const sel = window.getSelection && window.getSelection(); if (sel && sel.rangeCount) sel.removeAllRanges(); };
   $('stage').addEventListener('pointerdown', (e) => {
@@ -3032,9 +3033,51 @@
   function pipTimerStart() {
     clearInterval(pip.timer);
     pip.timer = setInterval(() => {
-      if (pip.on && pip.got && !pip.paused && performance.now() - pip.lastAt > 8000) pipMessage('No picture from the camera for a while\u2026');
+      if (pip.on && pip.got && !pip.paused && !pip.held && performance.now() - pip.lastAt > 8000) pipMessage('No picture from the camera for a while\u2026');
+      camCheck();
     }, 1000);
   }
+  /* Video cameras (X1, H2, P2, X2 series) and the printer's network. Matt, 28 Dec: twice in two days his X2D's network locked up, for
+     OrcaSlicer, Home Assistant and the plugin alike, while this window streamed its camera all print long (since build 115 a window in sight
+     but not in use keeps going). Such a camera now streams only while this window is the one in use: a few seconds after the focus goes
+     elsewhere it stops, and it comes back with the focus. And it stops after camWatchMs unless the camera box is used (the pointer over it, a
+     click), with a button to keep watching. The printer card and Live are not limited (one small connection). Cameras that send pictures
+     (A1, P1) are not limited either. */
+  const CAM_FOCUS_MS = 4000;
+  let camWatchMs = 5 * 60 * 1000;
+  const camFocused = () => document.hasFocus() && !document.hidden;
+  const camKind = () => pip.kinds[printerId()] || '';          // (known once the printer's camera has been online: kept per printer)
+  const camLimited = () => camKind() === 'rtsp';
+  function camStart() {                                        // every start of the camera: a hold ends, the watch clock starts again
+    pip.held = null; pip.rested = false; pip.blurAt = 0; pip.watchAt = performance.now();
+    send({ cmd: 'camera_start' });
+  }
+  function camHold(why) {
+    pip.held = why; pip.blurAt = 0;
+    camStreamStop(); cs.url = ''; pip.got = false;
+    if (vid.dec) vidStop();
+    send({ cmd: 'camera_stop' });                              // the plugin closes its connection to the camera
+    if (why === 'focus') pipNotice('The camera is paused while you use another window, to spare the printer\u2019s network. It comes back when you click in this window.', 'Watch now');
+    else pipNotice('The camera stopped after ' + Math.round(camWatchMs / 60000) + ' minutes, to spare the printer\u2019s network.', 'Keep watching');
+  }
+  function camResume() {
+    pip.got = false; pip.lastAt = performance.now();
+    pipMessage('Connecting to the camera\u2026');
+    camStart();
+  }
+  function camCheck() {                                        // each second while the box is open, and when the focus comes back
+    if (!pip.on || away || pip.rested) return;
+    const now = performance.now();
+    if (pip.held) { if (pip.held === 'focus' && camFocused()) camResume(); return; }
+    if (!camLimited()) return;
+    if (camFocused()) pip.blurAt = 0;
+    else if (!pip.blurAt) pip.blurAt = now;
+    else if (now - pip.blurAt >= CAM_FOCUS_MS - 100) { camHold('focus'); return; }      // (checked once a second: a tick early rather than one late)
+    if (now - pip.watchAt >= camWatchMs) camHold('watch');
+  }
+  for (const ev of ['pointermove', 'pointerdown', 'wheel']) pipEl.addEventListener(ev, () => { if (!pip.held) pip.watchAt = performance.now(); }, { passive: true });
+  window.addEventListener('focus', () => camCheck());
+  window.addEventListener('blur', () => { if (pip.on && !pip.held && !pip.blurAt) pip.blurAt = performance.now(); });      // (from when the focus went)
   function pipShow(on) {
     if (on === pip.on) return;
     if (on && !host) return;
@@ -3044,7 +3087,7 @@
       pip.on = true; pip.got = false; pip.paused = false; pip.lastAt = performance.now();
       pipEl.hidden = false; $('pipImg').removeAttribute('src'); pipMessage('Connecting to the camera\u2026'); pipPlace(); pipAvoid();
       $('camBtn').classList.add('on');
-      send({ cmd: 'camera_start' });
+      camStart();
       pipTimerStart();
     } else {
       pip.on = false; pipEl.hidden = true; $('camBtn').classList.remove('on'); pipRelease(); vidStop(); $('pipVid').hidden = true; camStreamStop(); cs.url = '';
@@ -3183,7 +3226,13 @@
   function onCameraStatus(msg) {
     if (!pip.on || msg.link === 'off') return;
     if (msg.link === 'resting') { pipRest(); return; }
-    if (msg.link === 'online') { if (!pip.got) pipMessage('Connected, waiting for the first picture\u2026'); return; }
+    if (pip.held) return;                                         // (a message still on its way from the camera just stopped)
+    if (msg.link === 'online') {
+      pip.rested = false;
+      if (msg.kind) pip.kinds[printerId()] = msg.kind;
+      if (!pip.got) pipMessage('Connected, waiting for the first picture\u2026');
+      return;
+    }
     pip.got = false;
     pipMessage({ connecting: 'Connecting to the camera\u2026', offline: 'The camera is unreachable, trying again\u2026',
                  permission: 'Waiting for your answer to OrcaSlicer\u2019s permission prompt (choose Yes)' }[msg.link] || '');
@@ -3191,13 +3240,16 @@
   /* the plugin stopped the camera: the printer is not printing (Live let go of it). The box stays, saying so; it comes back by itself
      when a print starts, or now with the button (it then runs a few minutes) */
   function pipRest() {
-    camStreamStop(); cs.url = ''; pip.got = false;
+    camStreamStop(); cs.url = ''; pip.got = false; pip.rested = true; pip.held = null;
     if (vid.dec) vidStop();
+    pipNotice('The printer is not printing: the camera is off, to leave the printer\u2019s connections free. It comes back when a print starts.', 'Look now');
+  }
+  function pipNotice(text, label) {                            // the camera is off on purpose: why, and a button to start it now
     const m = $('pipMsg'); m.textContent = '';
     const d = document.createElement('div');
-    d.textContent = 'The printer is not printing: the camera is off, to leave the printer\u2019s connections free. It comes back when a print starts.';
-    const b = document.createElement('button'); b.id = 'pipWake'; b.textContent = 'Look now';
-    b.addEventListener('click', () => { send({ cmd: 'camera_start' }); pipMessage('Connecting to the camera\u2026'); });
+    d.textContent = text;
+    const b = document.createElement('button'); b.id = 'pipWake'; b.textContent = label;
+    b.addEventListener('click', camResume);
     d.appendChild(document.createElement('br')); d.appendChild(b); m.appendChild(d);
   }
   function onCameraError(msg) {
@@ -4366,6 +4418,7 @@
                          _viewSave: viewSave, _viewClear: viewClear, _pipAvoid: pipAvoid,
                          _learnFlush(why) { learnFlush(why || 'test'); }, _retime() { retimeJob(); },
                          _gx() { return Object.assign({}, gx); }, _bgl() { return { busy: bgl.busy, mode: bgl.mode, last: bgl.last, log: bgl.log.slice(), asked: bgl.asked, timer: !!bgl.timer }; }, _bgKick: bgKick,
+                         _camWatch(ms) { if (ms !== undefined) camWatchMs = ms; return camWatchMs; }, _pip() { return { held: pip.held, kind: camKind(), rested: pip.rested, on: pip.on }; },
                          _cs() { return { reading: !!cs.ctl, records: cs.records, bytes: cs.bytes, failed: cs.failed, url: cs.url }; },
                          _vid() { return { drawn: vid.drawn, fed: vid.fed, dropped: vid.dropped, errors: vid.errors, last: vid.last, codec: vid.codec, on: !!vid.dec, w: $('pipVid').width, h: $('pipVid').height, shown: !$('pipVid').hidden }; },
                          _viewLit() { return ['vIso', 'vTop', 'vFront', 'vMine', 'vCam'].filter((id) => $(id).classList.contains('on')); },

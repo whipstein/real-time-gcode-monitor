@@ -105,7 +105,7 @@ cam = H.Camera(CODE, H.packets(STRIPPED), SPS, PPS, gap=0.02); cam.start()
 posts, feed = run_feed(cam, seconds=2.5)
 fr = frames(posts)
 assert [m for m, _, _ in cam.log[:5]] == ['DESCRIBE', 'DESCRIBE', 'SETUP', 'PLAY'][:len(cam.log[:4])] and cam.log[0][0] == 'DESCRIBE', cam.log
-assert any(p.get('cmd') == 'camera_status' and p.get('link') == 'online' for p in posts)
+assert any(p.get('cmd') == 'camera_status' and p.get('link') == 'online' and p.get('kind') == 'rtsp' for p in posts)      # (the page limits video cameras)
 assert len(fr) == 30 and [k for k, _, _, _ in fr] == [k for k, _ in AUS], (len(fr), [k for k, *_ in fr][:12])
 assert fr[0][2][:2] == [SPS, PPS] and fr[3][2] == STRIPPED[3][1] and fr[0][3] == mod.h264_codec(SPS)
 assert abs((fr[1][1] - fr[0][1]) - 3000) < 1e-9

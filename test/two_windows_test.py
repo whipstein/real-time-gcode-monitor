@@ -107,8 +107,9 @@ other.save_config_part('live', dict(other.config_dict()['live'], active='p1'))
 while not (q := (qa if other is pa else qb)).empty(): q.get()
 other.dispatch({'cmd': 'live_start'})
 assert other.recorders['p1'].role == 'live'
-wait(lambda: not owning(first, 'p1'), timeout=5, what='the first copy lets go of the A1')
-assert first.recorders['p1'].role == 'yield' and first.recorders['p1'].rec is None
+# (its connection closes a moment before its role and recording are updated: under load the check came in between)
+wait(lambda: not owning(first, 'p1') and first.recorders['p1'].role == 'yield' and first.recorders['p1'].rec is None, timeout=5,
+     what='the first copy lets go of the A1')
 assert 'another OrcaSlicer window follows it live' in first.recorders['p1'].describe(), first.recorders['p1'].describe()
 seen = None; end = time.time() + 10
 while seen is None and time.time() < end:

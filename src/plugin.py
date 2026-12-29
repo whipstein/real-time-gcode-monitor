@@ -3260,6 +3260,7 @@ class Recorder:
 # --------------------------------------------------------------------------- #
 CAMERA_PORT = 6000
 CAMERA_IDLE_S = 300.0                # the camera of a printer that is not printing (Live resting) is stopped once it has run this long
+CAMERA_STEADY_S = 60.0               # a camera stream that ran this long was steady: the next reconnect is quick again (else each waits longer)
 CAMERA_MAX_FRAME = 4 * 1024 * 1024
 
 
@@ -3664,9 +3665,10 @@ class CameraFeed(threading.Thread):
                 self.hub.error = f"{type(exc).__name__}: {str(exc)[:120]}"
             self.fallback = not url
             self._post({"cmd": "camera_stream", "url": url, "why": "" if url else (self.hub.error or "no server")})
-        delay, refused, empty = self.RETRY_START, 0, 0
+        delay, refused, empty, fails = self.RETRY_START, 0, 0, 0
         while not self.stop_event.is_set():
             self._post({"cmd": "camera_status", "link": "connecting"})
+            began = time.time()
             try:
                 try:
                     frames = self.session()
@@ -3700,8 +3702,13 @@ class CameraFeed(threading.Thread):
                 if self.stop_event.is_set():
                     return
                 self._post({"cmd": "camera_status", "link": "offline", "detail": str(exc)[:160]})
+                # A stream that ran steadily for a while and then broke is reconnected quickly. One that keeps dropping (Matt, 28 Dec: the X2D's
+                # network locked up for everything) is tried less and less often, and after RETRY_SLOW_AFTER drops in a row every RETRY_SLOW_S.
+                if time.time() - began >= CAMERA_STEADY_S:
+                    delay, fails = self.RETRY_START, 0
+                fails += 1
             self.stop_event.wait(delay)
-            delay = min(30.0, delay * 1.7)
+            delay = min(30.0 if fails < RETRY_SLOW_AFTER else RETRY_SLOW_S, delay * 1.7)
 
     def session(self):
         """One connection, of the kind this printer's camera is: when its port refuses before any picture came, the other kind is tried once
@@ -3724,7 +3731,7 @@ class CameraFeed(threading.Thread):
         try:
             sps, pps = cam.start()
             dep = H264Depacketizer(sps, pps)
-            self._post({"cmd": "camera_status", "link": "online"})
+            self._post({"cmd": "camera_status", "link": "online", "kind": "rtsp"})
             while not self.stop_event.is_set():
                 try:
                     cam.read_some()
@@ -3768,7 +3775,7 @@ class CameraFeed(threading.Thread):
         """One connection to a camera that sends pictures (A1, P1). Returns how many pictures it delivered."""
         stream = CameraStream(camera_connect(self.cfg["host"], self.cfg["code"], tls=self.tls, port=self.port))
         frames, pending, last_post = 0, None, 0.0
-        self._post({"cmd": "camera_status", "link": "online"})
+        self._post({"cmd": "camera_status", "link": "online", "kind": "jpeg"})
         try:
             while not self.stop_event.is_set():
                 try:

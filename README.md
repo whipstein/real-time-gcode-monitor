@@ -37,6 +37,7 @@ Each move is timed by a motion planner that models acceleration and cornering. T
 - Also opens `.gcode` and `.gcode.3mf` files directly
 - **Live**: follows a print that is running on a Bambu Lab printer. The preview stays on the layer and percent the printer reports, so you can watch the print here instead of the camera (see [Live](#live))
 - **Idle printers are let go of**: two minutes after a printer stops printing, Live and background learning close their connection to it (a printer answers only a few, and OrcaSlicer needs one to send a print). Live looks again every 2 minutes, background learning every 5, and sending a print from OrcaSlicer connects again at once. While it rests the badge says *not connected, looked at every 2 min*, the printer card shows the last report, and the camera is off (*Look now* in its box shows it for a few minutes); it all comes back when a print starts.
+- **Video cameras are limited**: the camera of an X1, H2, P2 or X2 printer streams only while its Playback window is the one you are using (it pauses a few seconds after you click elsewhere and comes back when you click in the window), and stops after 5 minutes unless you use the camera box (*Keep watching* starts it again). A stream that keeps dropping is tried less and less often. A1 and P1 cameras, Live and the printer card are not limited.
 
 ## Install
 
