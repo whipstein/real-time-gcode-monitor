@@ -5,6 +5,12 @@
 # from a release workflow in the repository connected under Edit plugin > GitHub publishing.
 # Orca Cloud only accepts tokens from release runs, so every upload goes through a GitHub release.
 #
+# The upload goes to this plugin's own listing: its "Release workflow URL" (Orca Cloud > Plugins >
+# Shared > the plugin > Edit plugin > GitHub publishing) is kept as the repository variable
+# ORCA_CLOUD_PUBLISH_URL (Settings > Secrets and variables > Actions > Variables). Until that is set,
+# releases skip the upload. (The general endpoint used before, /plugin-publish/releases, only works
+# for a repository that has already published to its one connected plugin: v2.0.0's run failed on it.)
+#
 # To release:
 #   1. add the new version at the top of src/changelog.json, run python3 build.py, commit and push
 #   2. create a GitHub release with the tag v<that version> on main and publish it
@@ -25,6 +31,7 @@ permissions:
 
 jobs:
   publish:
+    if: ${{ vars.ORCA_CLOUD_PUBLISH_URL != '' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -51,13 +58,14 @@ jobs:
 
           # Orca Cloud needs a target-OS suffix on every file name; a single .py plugin runs anywhere.
           mkdir -p release
-          git show "$commit:dist/orca_playback.py" > release/real_gcode_playback_any.py
+          git show "$commit:dist/orca_playback.py" > release/real_time_gcode_monitor_any.py
           git show "$commit:src/changelog.json" > release/changelog.json 2>/dev/null || echo '{"entries":[]}' > release/changelog.json
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - name: Publish to Orca Cloud
         env:
           VERSION: ${{ steps.find.outputs.version }}
+          PUBLISH_URL: ${{ vars.ORCA_CLOUD_PUBLISH_URL }}
         run: |
           set -euo pipefail
 
@@ -83,11 +91,11 @@ jobs:
           status="$(curl -sS -o response.json -w '%{http_code}' \
             -H "Authorization: Bearer $oidc_token" \
             --form-string "metadata=$metadata" \
-            -F "files=@release/real_gcode_playback_any.py" \
-            https://api.orcaslicer.com/api/v1/plugin-publish/releases)"
-          cat response.json; echo
+            -F "files=@release/real_time_gcode_monitor_any.py" \
+            "$PUBLISH_URL")"
+          # (Orca Cloud's answer is not printed: the logs of a public repository are public)
           if [ "$status" != "201" ]; then
-            echo "::error::Orca Cloud returned HTTP $status (401: repository not connected to exactly one plugin; version errors: the tag must be higher than the published version)."
+            echo "::error::Orca Cloud returned HTTP $status (401: this repository is not the one connected to the plugin of ORCA_CLOUD_PUBLISH_URL; a version error: the tag must be higher than the published version)."
             exit 1
           fi
-          echo "Published real_gcode_playback_any.py as version $VERSION"
+          echo "Published real_time_gcode_monitor_any.py as version $VERSION"

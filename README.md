@@ -4,6 +4,8 @@
 
 Version 2 is an independent continuation of NickChung's [Real G-code Playback](https://github.com/Chungchiyu/real-gcode-playback) (MIT License), renamed and extended for Bambu Lab printers: several printers at once, two-nozzle printers such as the X2D, video cameras and timing that learns from every print. See [CHANGELOG.md](CHANGELOG.md).
 
+> **Vibe coded.** Version 2 was written by [Claude](https://www.anthropic.com/claude), Anthropic's AI, working in Claude Code at whipstein's direction: whipstein says what the plugin should do and tests it on his printers; Claude writes the code, the tests and the documentation. Claude is a main contributor, and its commits say so (`Co-Authored-By: Claude`).
+
 Each move is timed by a motion planner that models acceleration and cornering. The playback clock is synced to OrcaSlicer's own time estimate, so what you watch lines up with the print time OrcaSlicer reports.
 
 ## Features
@@ -160,11 +162,18 @@ The version in the plugin header, the in-app changelog and the plugin's docstrin
 
 [`.github/workflows/release-on-push.yml`](.github/workflows/release-on-push.yml) sees that the push changed the version and creates the GitHub release `v<version>` with that version's changelog entry as its notes. Pushes that don't change the version release nothing; commit messages are not looked at. It stops if the version already has a release, is not higher than the latest one, or `dist/orca_playback.py` is not rebuilt. To release a version that was bumped earlier without being released, run **Release on push** by hand from the Actions tab. You can also create a release by hand on GitHub with the tag `v<version>`.
 
-Publishing the release runs [`.github/workflows/publish-orcacloud.yml`](.github/workflows/publish-orcacloud.yml) (in this repository it only runs when started by hand from the Actions tab: Orca Cloud publishing is set up for the original plugin, not for this one), which finds the commit whose `dist/orca_playback.py` has that version and uploads that file to Orca Cloud as `real_gcode_playback_any.py`. Orca Cloud uses the tag as the version (it must be higher than the published one) and the release notes as that version's changelog; leave the notes empty to use the entry from `src/changelog.json`.
+Publishing the release runs [`.github/workflows/publish-orcacloud.yml`](.github/workflows/publish-orcacloud.yml), which finds the commit whose `dist/orca_playback.py` has that version and uploads that file to the plugin's own Orca Cloud listing as `real_time_gcode_monitor_any.py`. Orca Cloud uses the tag as the version (it must be higher than the published one) and the release notes as that version's changelog; leave the notes empty to use the entry from `src/changelog.json`. Until the listing is connected (below), releases skip the upload.
 
-Earlier versions are uploaded the same way: create a release with the tag `v<old version>` on `main`, oldest first, and wait for each run to finish before the next. Orca Cloud only accepts uploads from release runs.
+A release can also be made by hand, which needs no `RELEASE_TOKEN`: `gh release create v<version> --target main --title "v<version>" --notes ""` (or **Releases → Draft a new release** on GitHub). Earlier versions are uploaded the same way, oldest first, waiting for each run to finish. Orca Cloud only accepts uploads from release runs.
 
-One-time setup: create a fine-grained personal access token for this repository with **Contents: Read and write**, and save it as the Actions secret `RELEASE_TOKEN` (GitHub doesn't start the publish workflow for releases made with the built-in token). To publish to Orca Cloud, the plugin would need its own Orca Cloud listing: there, **Edit plugin → GitHub publishing**, enter this repository and click **Connect**, and switch the workflow's trigger back to published releases; the upload itself needs no secret, because it signs in with a GitHub OIDC token.
+One-time setup:
+
+1. **The Orca Cloud listing.** On [Orca Cloud](https://cloud.orcaslicer.com), **Plugins → Shared → +**: add `dist/orca_playback.py` (renamed `real_time_gcode_monitor_any.py`), check the name, write the description (at least 100 characters for a public plugin), set the version (the current one, or leave the first upload to a release) and the minimum OrcaSlicer version, and turn on **Public plugin** to list it in the Plugin Hub. It goes live at once; there is no review.
+2. **GitHub publishing.** In the listing, **Edit plugin → GitHub publishing**: enter `whipstein/real-time-gcode-monitor` and **Connect** (this gives Orca Cloud no access to the repository), then copy the **Release workflow URL**.
+3. **The repository variable.** **Settings → Secrets and variables → Actions → Variables → New repository variable**: name `ORCA_CLOUD_PUBLISH_URL`, value the Release workflow URL. The upload needs no secret: it signs in with a GitHub OIDC token.
+4. **Releases on push (optional).** For a version bump on `main` to create its release by itself, create a fine-grained personal access token for this repository with **Contents: Read and write** and save it as the Actions secret `RELEASE_TOKEN` (GitHub doesn't start the publish workflow for releases made with the built-in token). Without it, make releases by hand as above.
+
+The listing is this plugin's own, separate from the original Real G-code Playback's: it has its own id in OrcaSlicer, and its saved printers, learned timing and settings start empty when it is installed from Orca Cloud (they are kept with each installed copy).
 
 ## License
 

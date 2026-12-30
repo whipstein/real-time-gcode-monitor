@@ -3,8 +3,8 @@
 #
 # [tool.orcaslicer.plugin]
 # name = "Real-time G-code Monitor@@VARIANT@@"
-# description = "Real-time playback of the sliced G-code in its own tab: a motion-planned, accelerations-and-corners timeline of the print, synced to the slicer's own time estimate.@@DESC_TAIL@@"
-# author = "NickChung"
+# description = "Real-time playback of the sliced G-code in its own tab: a motion-planned, accelerations-and-corners timeline of the print, synced to the slicer's own time estimate. Vibe coded: written by Claude, Anthropic's AI, at whipstein's direction.@@DESC_TAIL@@"
+# author = "whipstein and Claude (Anthropic)"
 # version = "@@VERSION@@"
 # ///
 """Real-time G-code Monitor — watch the sliced G-code print in real time, in an OrcaSlicer tab.

@@ -12,7 +12,7 @@
 # One-time setup: the release has to be created with a personal access token, because GitHub
 # does not start other workflows (publish-orcacloud.yml) for releases made with the built-in token.
 #   1. GitHub > Settings > Developer settings > Fine-grained tokens > Generate new token
-#      Repository access: only Chungchiyu/real-gcode-playback; Permissions: Contents = Read and write
+#      Repository access: only whipstein/real-time-gcode-monitor; Permissions: Contents = Read and write
 #   2. Repository > Settings > Secrets and variables > Actions > New repository secret
 #      Name: RELEASE_TOKEN, value: the token
 name: Release on push

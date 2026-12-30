@@ -61,8 +61,8 @@ anything new that can go wrong. Never put access codes, printer addresses or ful
 ## Things that bite
 
 - **Releasing:** a push to `main` that changes `"version"` in `src/changelog.json` creates a GitHub release (if the `RELEASE_TOKEN`
-  secret is set). Orca Cloud publishing is manual only in this repo (it belongs to the original plugin's listing). Change the version only
-  when Matt asks for a release (2.0.0 is current); the build number in `src/local_build.txt` goes up with every change.
+  secret is set); publishing the release uploads it to the plugin's own Orca Cloud listing (`publish-orcacloud.yml`, once the
+  repository variable `ORCA_CLOUD_PUBLISH_URL` is set; skipped until then). Change the version only when Matt asks for a release (2.0.0 is current); the build number in `src/local_build.txt` goes up with every change.
 - **OrcaSlicer's permission gate:** file and network access outside the plugin's folder prompts the user (off the main thread the first
   attempt is refused while the prompt is open). Background work must never touch paths that prompt. The temp folder tree is granted at load
   (`declare_read_grants`).

@@ -38,7 +38,7 @@ Examples: `feat: colour by fan speed`, `fix: playback ran too fast after bed lev
 ## Releases: changing the version releases it
 
 **A push to `main` that changes `"version"` in `src/changelog.json` publishes that version.**
-GitHub Actions then creates the GitHub release `v<version>` and uploads the plugin to Orca Cloud, where users get it as an update.
+GitHub Actions then creates the GitHub release `v<version>` (with the `RELEASE_TOKEN` secret; without it, create the release by hand) and uploads the plugin to its Orca Cloud listing (once `ORCA_CLOUD_PUBLISH_URL` is set), where users get it as an update.
 Commit messages play no part in this; pushes that leave the version alone never release anything.
 
 - The release notes come from that version's entry in `src/changelog.json`.

@@ -3,8 +3,8 @@
 #
 # [tool.orcaslicer.plugin]
 # name = "Real-time G-code Monitor"
-# description = "Real-time playback of the sliced G-code in its own tab: a motion-planned, accelerations-and-corners timeline of the print, synced to the slicer's own time estimate."
-# author = "NickChung"
+# description = "Real-time playback of the sliced G-code in its own tab: a motion-planned, accelerations-and-corners timeline of the print, synced to the slicer's own time estimate. Vibe coded: written by Claude, Anthropic's AI, at whipstein's direction."
+# author = "whipstein and Claude (Anthropic)"
 # version = "2.0.0"
 # ///
 """Real-time G-code Monitor — watch the sliced G-code print in real time, in an OrcaSlicer tab.
@@ -1122,6 +1122,7 @@ html.dragging, html.dragging * { user-select: none !important; -webkit-user-sele
         <input type="text" id="dbgDir" placeholder="empty: the plugin's exports folder" autocomplete="off" spellcheck="false"></label>
       <div class="about"><span id="verText">Playback</span> · <a href="#" id="logLink">What's new</a> · <a href="#" id="repLink" title="Everything this tab said, what it is showing and what the plugin found in OrcaSlicer, to copy and send">Problem report</a></div>
       <div id="changelog" hidden></div>
+      <div class="optNote" id="madeBy">Vibe coded: written by Claude (Anthropic's AI) at whipstein's direction, from NickChung's Real G-code Playback.</div>
     </div>
   </div>
 
