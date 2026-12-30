@@ -1,3 +1,5 @@
+<img src="docs/logo.png" alt="Real-time G-code Monitor logo" width="128" align="right">
+
 # Real-time G-code Monitor
 
 **Real-time G-code Monitor** is an [OrcaSlicer](https://github.com/OrcaSlicer/OrcaSlicer) plugin that adds a **Playback** tab: it plays your sliced G-code the way a printer would print it, in real time.
