@@ -26997,16 +26997,12 @@ def probe_printer(host, serial, code, tls=True, port=BAMBU_PORT, wait=10.0, perm
 # The tab's icon: the logo (docs/logo.png) drawn simply, from src/tab_icon.svg. OrcaSlicer draws its tab icons with a small
 # SVG reader (nanosvg) that ignores blur, CSS and gradients, so this one uses plain shapes and colours only.
 TAB_ICON_SVG = r"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
-<rect x="0" y="0" width="64" height="64" rx="14" ry="14" fill="#17304f"/>
-<line x1="13" y1="15" x2="19" y2="15" stroke="#5f8fb4" stroke-width="5.5" stroke-linecap="round"/>
-<line x1="13" y1="24" x2="33" y2="24" stroke="#5f8fb4" stroke-width="5.5" stroke-linecap="round"/>
-<line x1="13" y1="33" x2="48" y2="33" stroke="#5f8fb4" stroke-width="5.5" stroke-linecap="round"/>
-<line x1="13" y1="33" x2="36" y2="33" stroke="#ffd166" stroke-width="5.5" stroke-linecap="round"/>
-<line x1="13" y1="42" x2="33" y2="42" stroke="#ff9a3c" stroke-width="5.5" stroke-linecap="round"/>
-<line x1="13" y1="51" x2="19" y2="51" stroke="#ff6a2b" stroke-width="5.5" stroke-linecap="round"/>
-<rect x="31" y="8" width="12" height="9" rx="2" ry="2" fill="#dfe7f0"/>
-<path d="M32.5 17 L41.5 17 L38.5 26.5 L35.5 26.5 Z" fill="#dfe7f0"/>
-<circle cx="52" cy="12" r="5" fill="#ff4d5e"/>
+<line x1="8" y1="10" x2="18.3" y2="10" stroke="#5f8fb4" stroke-width="8" stroke-linecap="round"/>
+<line x1="8" y1="21" x2="37.1" y2="21" stroke="#5f8fb4" stroke-width="8" stroke-linecap="round"/>
+<line x1="8" y1="32" x2="56.0" y2="32" stroke="#5f8fb4" stroke-width="8" stroke-linecap="round"/>
+<line x1="8" y1="32" x2="40" y2="32" stroke="#ffd166" stroke-width="8" stroke-linecap="round"/>
+<line x1="8" y1="43" x2="37.1" y2="43" stroke="#ff9a3c" stroke-width="8" stroke-linecap="round"/>
+<line x1="8" y1="54" x2="18.3" y2="54" stroke="#ff6a2b" stroke-width="8" stroke-linecap="round"/>
 </svg>"""
 TAB_ICON_FALLBACK = "tab_preview_active"      # resources/images/tab_preview_active.svg, ships with OrcaSlicer
 

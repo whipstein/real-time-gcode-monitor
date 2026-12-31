@@ -1,6 +1,7 @@
 """The Playback tab shows the plugin's logo (Matt, 30 Dec). OrcaSlicer takes a tab icon by full path, so the plugin writes
 src/tab_icon.svg next to itself and returns that path; if it can't write there, it falls back to an icon OrcaSlicer ships.
-OrcaSlicer draws tab icons with nanosvg, which ignores blur, CSS and gradients, so the icon must use plain shapes only.
+OrcaSlicer draws tab icons with nanosvg, which ignores blur, CSS and gradients, so the icon uses plain lines only; the nozzle and live dot
+were dropped as a mess at that size (Matt, 30 Dec).
 Run after `python3 build.py && python3 build.py --local`."""
 import sys, os, re, stat, importlib.util, tempfile, shutil
 import xml.etree.ElementTree as ET
@@ -12,9 +13,9 @@ source = open(os.path.join(here, '..', 'src', 'tab_icon.svg'), encoding='utf-8')
 root = ET.fromstring(source)
 assert root.tag.endswith('svg') and root.get('viewBox') == '0 0 64 64', root.attrib
 tags = {el.tag.split('}')[-1] for el in root.iter()}
-assert tags <= {'svg', 'rect', 'line', 'path', 'circle'}, f'shapes nanosvg may not draw: {tags}'
+assert tags == {'svg', 'line'}, f'just the lines: no nozzle, dot or background, a mess at 20 px (Matt, 30 Dec): {tags}'
 assert not re.search(r'url\(|class=|style', source), 'no gradients, filters or CSS'
-print('the icon uses plain shapes only: ok')
+print('the icon is just the lines, in plain colours: ok')
 
 for name in ('orca_playback.py', 'orca_playback_local.py'):
     dist = os.path.join(here, '..', 'dist', name)

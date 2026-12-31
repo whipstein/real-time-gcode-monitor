@@ -1,7 +1,7 @@
 # Changelog
 
 ## Unreleased
-- The Playback tab's icon is the logo, drawn simply for its small size.
+- The Playback tab's icon is the logo's printed layers (just the lines, which stay clear at that size).
 - A logo (docs/logo.png, drawn by tools/make_logo.py): a play button made of printed layers, with the nozzle laying the current one and the layers still to come shown as a ghost.
 - Released on Orca Cloud under its own listing (authors whipstein and Claude, Anthropic's AI: the plugin is vibe coded, and says so in its description, the README and its Options panel), separate from the original Real G-code Playback's: installed from there, it starts with its own settings.
 - The camera of an X1, H2, P2 or X2 printer (video) is limited, to spare the printer's network: it streams only while its Playback window is the one you are using (a few seconds after you click elsewhere it pauses, and it comes back when you click in the window again); while you are using the window it runs as long as its box is open (build 118 also stopped it after 5 minutes unless you used the camera box: no longer). A camera stream that keeps dropping is tried less and less often, and after 10 drops in a row every 2 minutes. Live and the printer card are not limited, nor are A1 and P1 cameras. (The X2D's network had locked up for OrcaSlicer, Home Assistant and the plugin alike while a window in view streamed its camera all print long.)
