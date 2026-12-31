@@ -1,6 +1,26 @@
 {
-  "version": "2.0.0",
+  "version": "2.1.0",
   "entries": [
+    {
+      "version": "2.1.0",
+      "date": "2026-12-30",
+      "changes": [
+        "Its own listing on Orca Cloud. Vibe coded: written by Claude, Anthropic's AI, at whipstein's direction, from NickChung's Real G-code Playback",
+        "The tab is now called G-code Monitor, with the logo's printed layers as its icon. Printers and settings saved under the old Playback name come along the first time",
+        "Live: the clock waits while the printer gets ready (heating the bed or chamber, cleaning the nozzle, loading filament, levelling) instead of counting down through it",
+        "Printer errors are explained in Bambu Lab's own words, with what to do, instead of a code",
+        "Gentler on the printers' networks: two minutes after a print ends the printer's connection is closed (and looked at again every few minutes), and a video camera streams only while its window is the one in use",
+        "Two OrcaSlicer windows can each follow a printer: Live, the printer card and the replay work in both",
+        "The same model on two printers at once: each printer keeps its own slice, colours and ghost. Switching printers puts each printer's view back exactly as you left it, and the printer card has a button for each printer",
+        "The buttons at the right of the view are grouped in Camera, Mouse and Model boxes that fold away. Follow and Fixed are one drop-down, and Layer only is now All Layers, with an Opacity slider for the layers below",
+        "A Ghost button shows and hides the ghost of the model, with its own Opacity slider (type a value in, too); the supports still to come follow it",
+        "The build plate turns see-through when you look up from under it",
+        "Don't learn from this print, on the printer card, for a print whose times are not the printer's usual. Learned timing now knows the first layer too",
+        "Prints sent from Bambu Studio, Bambu Handy or the cloud: Live reads the G-code from the printer's own copy, files of up to 1 GB",
+        "Exact fan speeds on the printer card, and the X2D's preparation stages named",
+        "Large prints and camera pictures no longer pile up in OrcaSlicer's memory, and reloading the plugin no longer uses up its local server"
+      ]
+    },
     {
       "version": "2.0.0",
       "date": "2026-12-01",
