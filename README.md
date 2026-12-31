@@ -49,7 +49,7 @@ Requires an OrcaSlicer build with the Python plugin system (releases after 2.4.2
 
 1. Download [`dist/orca_playback.py`](dist/orca_playback.py).
 2. In OrcaSlicer open **Plugins → Install local plugin** and pick the file, then activate it.
-3. A **Playback** tab appears in the top bar.
+3. A **Playback** tab appears in the top bar, with the logo as its icon.
 
 ### Recommended setup
 

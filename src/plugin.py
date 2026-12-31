@@ -5604,7 +5604,7 @@ class PlaybackPage(orca.pages.PagesPluginCapabilityBase):
         return "Playback" + VARIANT
 
     def get_icon(self):
-        return "tab_preview_active"      # resources/images/tab_preview_active.svg, ships with OrcaSlicer
+        return tab_icon_path()
 
     def get_ui(self):
         return page_html()
@@ -7181,6 +7181,31 @@ def probe_printer(host, serial, code, tls=True, port=BAMBU_PORT, wait=10.0, perm
     elif out and "connected;" in " ".join(out) and "failed" not in out[-1] and "refused" not in out[-1]:
         step("no status report arrived in time (is the printer in LAN mode, and is the serial number right?)")
     return "\n".join(out)
+
+
+# The tab's icon: the logo (docs/logo.png) drawn simply, from src/tab_icon.svg. OrcaSlicer draws its tab icons with a small
+# SVG reader (nanosvg) that ignores blur, CSS and gradients, so this one uses plain shapes and colours only.
+TAB_ICON_SVG = r"""@@TAB_ICON@@"""
+TAB_ICON_FALLBACK = "tab_preview_active"      # resources/images/tab_preview_active.svg, ships with OrcaSlicer
+
+
+def tab_icon_path():
+    """The full path of the tab's icon, written next to the plugin: OrcaSlicer takes a tab icon by name from its own
+    images folder, or by full path from anywhere else. If the file can't be written, an icon that ships with OrcaSlicer."""
+    path = os.path.join(PLUGIN_DIR, "tab_icon.svg")
+    try:
+        try:
+            with open(path, "r", encoding="utf-8") as handle:
+                same = handle.read() == TAB_ICON_SVG
+        except OSError:
+            same = False
+        if not same:
+            with open(path + ".part", "w", encoding="utf-8") as handle:
+                handle.write(TAB_ICON_SVG)
+            os.replace(path + ".part", path)
+        return path
+    except Exception:
+        return TAB_ICON_FALLBACK
 
 
 def _data_dir():
