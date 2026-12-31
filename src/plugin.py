@@ -90,6 +90,16 @@ CHUNK_CHARS = 384 * 1024            # per message; each is one RunScript call in
 # their own names, so that build can sit next to the published one in OrcaSlicer without being mistaken for it
 VARIANT = "@@VARIANT@@"
 BUILD = "@@BUILD@@"                  # the number of a local build (empty in the published build)
+# The tab's label, and the name OrcaSlicer files the tab's saved settings under (orca_plugins/config.json, with the plugin's
+# key). A new name starts with no settings: build 123 renamed the tab and every printer seemed gone. Since build 125 the
+# tab is "G-code Monitor" (Matt: a name that says real-time G-code monitor), and its settings are carried over once from
+# the names in OLD_TAB_NAMES (carry_over). Add the current name there before any later rename.
+TAB_NAME = "G-code Monitor" + VARIANT
+OLD_TAB_NAMES = ("Playback" + VARIANT,)
+CARRIED_KEY = "carried_from"       # in the tab's config: the old name its settings were copied from (so it happens once)
+# The released plugin installed from Orca Cloud has its own key (the listing's UUID), so it starts with no settings. On a
+# machine that also has the local build (Matt's: python3 build.py --local), it takes that build's settings the first time.
+LOCAL_BUILD_KEY, LOCAL_BUILD_TABS = "orca_playback_local", ("G-code Monitor Local", "Playback Local")
 CAPTURE_NAME = "Playback" + VARIANT + " capture"
 # videos and pictures from the Export dialog, when the page can't open the system's Save dialog
 EXPORT_DIR = os.path.join(PLUGIN_DIR, "exports")
@@ -5601,7 +5611,7 @@ class PlaybackPage(orca.pages.PagesPluginCapabilityBase):
         _PAGE = self
 
     def get_name(self):
-        return "Playback" + VARIANT
+        return TAB_NAME
 
     def get_icon(self):
         return tab_icon_path()
@@ -5634,9 +5644,32 @@ class PlaybackPage(orca.pages.PagesPluginCapabilityBase):
         except Exception:
             pass
 
-    def prefs(self):
+    def stored_config(self):
+        """The tab's saved settings (JSON text), carried over from its earlier name the first time (carry_over)."""
+        if not getattr(self, "carry_checked", False):
+            self.carry_checked = True
+            self.carry_over()
+        return self.get_config()
+
+    def carry_over(self):
+        """Once: a tab with no printers saved under its name takes the settings saved under its earlier name, so a rename
+        keeps the printers and preferences. Never when it already has printers, or has carried them over before."""
         try:
             cfg = json.loads(self.get_config() or "{}")
+            if not isinstance(cfg, dict) or LIVE_KEY in cfg or CARRIED_KEY in cfg:
+                return
+            name, old = old_tab_settings()
+            if old is None:
+                return
+            new = dict(old)
+            new[CARRIED_KEY] = name
+            self.save_config(json.dumps(new))
+        except Exception:
+            pass
+
+    def prefs(self):
+        try:
+            cfg = json.loads(self.stored_config() or "{}")
         except Exception:
             cfg = {}
         out = dict(DEFAULT_PREFS)
@@ -5653,7 +5686,7 @@ class PlaybackPage(orca.pages.PagesPluginCapabilityBase):
 
     def config_dict(self):
         try:
-            cfg = json.loads(self.get_config() or "{}")
+            cfg = json.loads(self.stored_config() or "{}")
         except Exception:
             cfg = {}
         return cfg if isinstance(cfg, dict) else {}
@@ -7191,9 +7224,18 @@ TAB_ICON_FALLBACK = "tab_preview_active"      # resources/images/tab_preview_act
 
 def tab_icon_path():
     """The full path of the tab's icon, written next to the plugin: OrcaSlicer takes a tab icon by name from its own
-    images folder, or by full path from anywhere else. If the file can't be written, an icon that ships with OrcaSlicer."""
-    path = os.path.join(PLUGIN_DIR, "tab_icon.svg")
+    images folder, or by full path from anywhere else. If the file can't be written, an icon that ships with OrcaSlicer.
+    The name carries a fingerprint of the drawing: OrcaSlicer keeps every icon it loaded, by path, until it quits, so a
+    changed icon needs a new path to show after a Reload. Icons of earlier builds are removed."""
+    name = "tab_icon_" + hashlib.sha1(TAB_ICON_SVG.encode("utf-8")).hexdigest()[:8] + ".svg"
+    path = os.path.join(PLUGIN_DIR, name)
     try:
+        for old in glob.glob(os.path.join(PLUGIN_DIR, "tab_icon*.svg")):
+            if os.path.basename(old) != name:
+                try:
+                    os.remove(old)
+                except OSError:
+                    pass
         try:
             with open(path, "r", encoding="utf-8") as handle:
                 same = handle.read() == TAB_ICON_SVG
@@ -7206,6 +7248,41 @@ def tab_icon_path():
         return path
     except Exception:
         return TAB_ICON_FALLBACK
+
+
+def own_plugin_keys():
+    """The keys OrcaSlicer may file this plugin's settings under: a local plugin's is its file name without .py, kept to
+    letters, digits, _ - and . ; a plugin installed from Orca Cloud has its listing's UUID, a folder above it."""
+    keys = [re.sub(r"[^A-Za-z0-9_.-]", "", os.path.splitext(os.path.basename(os.path.abspath(__file__)))[0])]
+    parts = os.path.abspath(PLUGIN_DIR).split(os.sep)
+    if "_subscribed" in parts:
+        keys += [p for p in parts[parts.index("_subscribed") + 1:]
+                 if re.fullmatch(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", p)]
+    return keys
+
+
+def old_tab_settings():
+    """The settings this plugin's tab saved under an earlier name (OLD_TAB_NAMES), or for the released plugin, failing
+    that, the local build's (LOCAL_BUILD_TABS), read from OrcaSlicer's config.json (read only; its data folder may be read
+    without a permission prompt): (the name they were saved under, settings), or (None, None)."""
+    root = _data_dir()
+    if not root:
+        return None, None
+    try:
+        with open(os.path.join(root, "orca_plugins", "config.json"), "r", encoding="utf-8") as handle:
+            entries = (json.load(handle) or {}).get("config") or []
+    except Exception:
+        return None, None
+    sources = [(own_plugin_keys(), OLD_TAB_NAMES)]
+    if not VARIANT:                    # the released plugin: also the local build's settings, where that build is installed
+        sources.append(([LOCAL_BUILD_KEY], LOCAL_BUILD_TABS))
+    for keys, names in sources:
+        for name in names:
+            for entry in entries:
+                if (isinstance(entry, dict) and entry.get("capability") == name and entry.get("plugin_key") in keys
+                        and isinstance(entry.get("cap_config"), dict)):
+                    return name, {k: v for k, v in entry["cap_config"].items() if k != CARRIED_KEY}
+    return None, None
 
 
 def _data_dir():

@@ -28,10 +28,22 @@ for name in ('orca_playback.py', 'orca_playback_local.py'):
     mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
     orca._pkg().register_capabilities()
     page = orca._registered[0]()
+    assert page.get_name() == 'G-code Monitor' + (' Local' if 'local' in name else ''), page.get_name()
+    open(os.path.join(work, 'tab_icon.svg'), 'w').write('build 121')             # icons of earlier builds are cleared away
+    open(os.path.join(work, 'tab_icon_0badf00d.svg'), 'w').write('build 122')
     icon = page.get_icon()
-    assert icon == os.path.join(work, 'tab_icon.svg') and os.path.isabs(icon), icon
+    assert os.path.dirname(icon) == work and os.path.isabs(icon), icon
+    assert re.fullmatch(r'tab_icon_[0-9a-f]{8}\.svg', os.path.basename(icon)), icon   # a fingerprinted name: OrcaSlicer keeps icons by path until it quits
     assert open(icon, encoding='utf-8').read() == source, 'the build carries src/tab_icon.svg as it is'
-    open(icon, 'w').write('old')                                  # an older icon is replaced
+    assert sorted(f for f in os.listdir(work) if f.startswith('tab_icon')) == [os.path.basename(icon)], os.listdir(work)
+    import hashlib
+    other = mod.TAB_ICON_SVG
+    mod.TAB_ICON_SVG = source.replace('#ffd166', '#ffffff')                       # a changed drawing gets a new path
+    changed = page.get_icon()
+    assert changed != icon and os.path.exists(changed) and not os.path.exists(icon), (icon, changed)
+    mod.TAB_ICON_SVG = other
+    icon = page.get_icon()
+    open(icon, 'w').write('old')                                                   # a damaged copy is rewritten
     assert page.get_icon() == icon and open(icon, encoding='utf-8').read() == source
     assert not os.path.exists(icon + '.part')
     os.remove(icon)
@@ -41,5 +53,5 @@ for name in ('orca_playback.py', 'orca_playback_local.py'):
     finally:
         os.chmod(work, stat.S_IRWXU)
     shutil.rmtree(work)
-    print(f'{name}: the tab icon is the logo, written next to the plugin: ok')
+    print(f'{name}: the tab is named G-code Monitor, its icon the logo, written next to the plugin: ok')
 print('tab_icon_test: all ok')

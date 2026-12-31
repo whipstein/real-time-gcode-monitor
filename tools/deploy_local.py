@@ -148,7 +148,7 @@ def main(argv=None):
             except OSError:
                 pass
     print(f"Updated. Now in OrcaSlicer: Plugins > right-click \"{NAME}\" > Reload")
-    print('(or "Delete cache and reload" if it still shows the old behaviour). The build number is at the bottom left of the Playback view.')
+    print('(or "Delete cache and reload" if it still shows the old behaviour). The build number is at the bottom left of the G-code Monitor tab.')
     return 0
 
 

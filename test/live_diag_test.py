@@ -75,7 +75,7 @@ spec.loader.exec_module(mod)
 orca._registered[:] = []
 orca._pkg().register_capabilities()
 names = [c().get_name() for c in orca._registered]
-assert names == ['Playback Local', 'Playback Local capture', 'Playback Local diagnostics'], names
+assert names == ['G-code Monitor Local', 'Playback Local capture', 'Playback Local diagnostics'], names
 print('registered:', names)
 
 diag = next(c for c in orca._registered if c.__name__ == 'PlaybackDiagnostics')()

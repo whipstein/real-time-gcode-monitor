@@ -2,7 +2,7 @@
 
 # Real-time G-code Monitor
 
-**Real-time G-code Monitor** is an [OrcaSlicer](https://github.com/OrcaSlicer/OrcaSlicer) plugin that adds a **Playback** tab: it plays your sliced G-code the way a printer would print it, in real time.
+**Real-time G-code Monitor** is an [OrcaSlicer](https://github.com/OrcaSlicer/OrcaSlicer) plugin that adds a **G-code Monitor** tab: it plays your sliced G-code the way a printer would print it, in real time.
 
 Version 2 is an independent continuation of NickChung's [Real G-code Playback](https://github.com/Chungchiyu/real-gcode-playback) (MIT License), renamed and extended for Bambu Lab printers: several printers at once, two-nozzle printers such as the X2D, video cameras and timing that learns from every print. See [CHANGELOG.md](CHANGELOG.md).
 
@@ -49,7 +49,7 @@ Requires an OrcaSlicer build with the Python plugin system (releases after 2.4.2
 
 1. Download [`dist/orca_playback.py`](dist/orca_playback.py).
 2. In OrcaSlicer open **Plugins → Install local plugin** and pick the file, then activate it.
-3. A **Playback** tab appears in the top bar, with the logo as its icon.
+3. A **G-code Monitor** tab appears in the top bar, with the logo as its icon.
 
 ### Recommended setup
 
@@ -74,7 +74,7 @@ To try your own changes next to the published plugin, build the local variant:
 python3 build.py --local     # writes dist/orca_playback_local.py (git ignores it)
 ```
 
-It is the same plugin under its own names, so OrcaSlicer treats it as a different plugin and the two cannot be mixed up: **Real-time G-code Monitor Local** in the Plugins window, a **Playback Local** tab, and **Playback Local capture** under Process → Others → Slicing Pipeline Plugin. Install it with **Plugins → Install local plugin**. Each keeps its own settings and captured G-code.
+It is the same plugin under its own names, so OrcaSlicer treats it as a different plugin and the two cannot be mixed up: **Real-time G-code Monitor Local** in the Plugins window, a **G-code Monitor Local** tab, and **Playback Local capture** under Process → Others → Slicing Pipeline Plugin. Install it with **Plugins → Install local plugin**. Each keeps its own settings and captured G-code. The first time the released plugin opens on a computer that has the local build, it copies the local build's printers and settings.
 
 **Updating it without reinstalling.** Uninstalling and reinstalling after every build also makes OrcaSlicer forget the permissions it asked about. Instead overwrite the installed copy in place:
 
@@ -90,7 +90,7 @@ The local build also has a **Playback Local diagnostics** script (Plugins window
 
 Live keeps the preview on the point of the print that is actually running on your printer.
 
-1. Slice and send the print as usual, then open the **Playback** tab (the G-code of the print must be the one on screen).
+1. Slice and send the print as usual, then open the **G-code Monitor** tab (the G-code of the print must be the one on screen).
 2. Press **Live**. The first time, enter the printer's address, serial number and access code (all on the printer's screen) and press **Save and go live**. The gear button next to **Live** reopens these settings.
 3. The badge in the top bar shows what the printer reports (layer, percent, paused, finished). Scrubbing, stepping or pressing play leaves Live.
 
@@ -175,7 +175,7 @@ One-time setup:
 3. **The repository variable.** **Settings → Secrets and variables → Actions → Variables → New repository variable**: name `ORCA_CLOUD_PUBLISH_URL`, value the Release workflow URL. The upload needs no secret: it signs in with a GitHub OIDC token.
 4. **Releases on push (optional).** For a version bump on `main` to create its release by itself, create a fine-grained personal access token for this repository with **Contents: Read and write** and save it as the Actions secret `RELEASE_TOKEN` (GitHub doesn't start the publish workflow for releases made with the built-in token). Without it, make releases by hand as above.
 
-The listing is this plugin's own, separate from the original Real G-code Playback's: it has its own id in OrcaSlicer, and its saved printers, learned timing and settings start empty when it is installed from Orca Cloud (they are kept with each installed copy).
+The listing is this plugin's own, separate from the original Real G-code Playback's: it has its own id in OrcaSlicer, and its saved printers, learned timing and settings start empty when it is installed from Orca Cloud (they are kept with each installed copy), unless the local build is installed on the same computer: then its printers and settings are copied over the first time.
 
 ## License
 

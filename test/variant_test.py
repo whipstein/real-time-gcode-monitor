@@ -34,8 +34,8 @@ assert lmeta['version'] == dmeta['version'], 'same source, same version'
 assert lmeta['description'].startswith(dmeta['description']) and 'Local build' in lmeta['description'] and 'Local build' not in dmeta['description']
 print('plugin names:', repr(dmeta['name']), 'vs', repr(lmeta['name']))
 
-assert (dpage.get_name(), dcap.get_name()) == ('Playback', 'Playback capture')
-assert (lpage.get_name(), lcap.get_name()) == ('Playback Local', 'Playback Local capture')
+assert (dpage.get_name(), dcap.get_name()) == ('G-code Monitor', 'Playback capture')
+assert (lpage.get_name(), lcap.get_name()) == ('G-code Monitor Local', 'Playback Local capture')
 assert ';' not in lpage.get_name() + lcap.get_name(), 'capability names may not contain ;'
 print('tab and capture names:', (dpage.get_name(), dcap.get_name()), 'vs', (lpage.get_name(), lcap.get_name()))
 
@@ -48,8 +48,8 @@ assert 'id="buildTag"' in lpage.get_ui() and 'id="buildTag"' in dpage.get_ui()
 assert 'window.PLAYBACK_BUILD = "' + lmod.BUILD + '"' in lpage.get_ui() and 'window.PLAYBACK_BUILD = ""' in dpage.get_ui()
 
 # the diagnostics script exists in the local build only
-assert dall == ['Playback', 'Playback capture'], dall
-assert lall == ['Playback Local', 'Playback Local capture', 'Playback Local diagnostics'], lall
+assert dall == ['G-code Monitor', 'Playback capture'], dall
+assert lall == ['G-code Monitor Local', 'Playback Local capture', 'Playback Local diagnostics'], lall
 
 # the setup hint tells the user which capture step to pick
 assert 'Playback Local capture' in ' '.join(lmod.SETUP_HINT['steps']) and 'Playback Local' not in ' '.join(dmod.SETUP_HINT['steps'])
