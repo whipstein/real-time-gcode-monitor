@@ -15,6 +15,8 @@
 #      Repository access: only whipstein/real-time-gcode-monitor; Permissions: Contents = Read and write
 #   2. Repository > Settings > Secrets and variables > Actions > New repository secret
 #      Name: RELEASE_TOKEN, value: the token
+# Without the token the run still passes: it checks the build, then leaves a warning asking for
+# the release to be made by hand. A push whose version is already released does nothing.
 name: Release on push
 
 on:
@@ -61,6 +63,11 @@ jobs:
           fi
 
           if git rev-parse -q --verify "refs/tags/$tag" > /dev/null; then
+            if [ "$GITHUB_EVENT_NAME" = "push" ]; then
+              # Released already (by hand, or by an earlier run): nothing left to do.
+              echo "::notice::$tag is already released; nothing to do."
+              echo "release=false" >> "$GITHUB_OUTPUT"; exit 0
+            fi
             echo "::error::$tag already exists. Bump the version in src/changelog.json to release again."
             exit 1
           fi
@@ -104,8 +111,9 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "$GH_TOKEN" ]; then
-            echo "::error::The RELEASE_TOKEN secret is missing. See the setup steps at the top of .github/workflows/release-on-push.yml."
-            exit 1
+            # The token is optional: without it, releases are made by hand (README, Releasing).
+            echo "::warning::No RELEASE_TOKEN secret, so $TAG was not released automatically. Release it by hand: gh release create $TAG --target $GITHUB_SHA --title $TAG --notes-file notes.md"
+            exit 0
           fi
           gh release create "$TAG" --target "$GITHUB_SHA" --title "$TAG" --notes-file notes.md
           echo "Released $TAG; publish-orcacloud.yml now uploads it to Orca Cloud."

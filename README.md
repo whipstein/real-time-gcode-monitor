@@ -334,8 +334,8 @@ The version in the plugin header, the in-app changelog and the plugin's docstrin
 1. Add the new version at the top of `src/changelog.json`, set `"version"` to it, and run `python3 build.py`.
 2. Commit, including `dist/orca_playback.py`, and push to `main`.
 3. Create the GitHub release `v<version>`:
-   - **Automatically:** if the `RELEASE_TOKEN` secret is set, [`release-on-push.yml`](.github/workflows/release-on-push.yml) sees the version change and creates the release, with that version's changelog entry as its notes. It stops if the version already has a release, isn't higher than the latest, or `dist/orca_playback.py` isn't rebuilt. Pushes that don't change the version release nothing. To release a version that was bumped earlier without a release, run **Release on push** by hand from the Actions tab.
-   - **By hand** (no token needed): `gh release create v<version> --target main --title "v<version>" --notes ""`, or **Releases → Draft a new release** on GitHub. Without the token, the automatic workflow stops with an error on a version bump; that's harmless.
+   - **Automatically:** if the `RELEASE_TOKEN` secret is set, [`release-on-push.yml`](.github/workflows/release-on-push.yml) sees the version change and creates the release, with that version's changelog entry as its notes. It does nothing if the version already has a release (made by hand, say), and stops with an error if the version isn't higher than the latest or `dist/orca_playback.py` isn't rebuilt. Pushes that don't change the version release nothing. To release a version that was bumped earlier without a release, run **Release on push** by hand from the Actions tab.
+   - **By hand** (no token needed): `gh release create v<version> --target main --title "v<version>" --notes ""`, or **Releases → Draft a new release** on GitHub. Without the token, the automatic workflow still checks the build on a version bump, then passes with a warning to release by hand.
 
 **Publishing to Orca Cloud**
 
