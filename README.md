@@ -2,181 +2,367 @@
 
 # Real-time G-code Monitor
 
-**Real-time G-code Monitor** is an [OrcaSlicer](https://github.com/OrcaSlicer/OrcaSlicer) plugin that adds a **G-code Monitor** tab: it plays your sliced G-code the way a printer would print it, in real time.
+An [OrcaSlicer](https://github.com/OrcaSlicer/OrcaSlicer) plugin that adds a **G-code Monitor** tab. It plays your sliced G-code the way the printer will print it, in real time, and can follow a print that is running on a Bambu Lab printer.
 
-Version 2 is an independent continuation of NickChung's [Real G-code Playback](https://github.com/Chungchiyu/real-gcode-playback) (MIT License), renamed and extended for Bambu Lab printers: several printers at once, two-nozzle printers such as the X2D, video cameras and timing that learns from every print. See [CHANGELOG.md](CHANGELOG.md).
+> **Built on NickChung's [Real G-code Playback](https://github.com/Chungchiyu/real-gcode-playback)** (MIT License). The idea and the playback engine everything here grew from come from that project. Version 2 is an independent continuation, renamed and extended for Bambu Lab printers.
 
-> **Vibe coded.** Version 2 was written by [Claude](https://www.anthropic.com/claude), Anthropic's AI, working in Claude Code at whipstein's direction: whipstein says what the plugin should do and tests it on his printers; Claude writes the code, the tests and the documentation. Claude is a main contributor, and its commits say so (`Co-Authored-By: Claude`).
+> **Vibe coded.** Version 2 was written by [Claude](https://www.anthropic.com/claude), Anthropic's AI, working in Claude Code at whipstein's direction. whipstein says what the plugin should do and tests it on real printers; Claude writes the code, the tests and the documentation. Claude is a main contributor, and its commits say so (`Co-Authored-By: Claude`).
 
-Each move is timed by a motion planner that models acceleration and cornering. The playback clock is synced to OrcaSlicer's own time estimate, so what you watch lines up with the print time OrcaSlicer reports.
+**Contents:** [What it does](#what-it-does) · [Install](#install) · [Using the tab](#using-the-tab) · [Live](#live-follow-a-print-on-a-bambu-lab-printer) · [Camera](#camera) · [Privacy and limits](#privacy-and-limits) · [Getting help](#getting-help) · [Development](#development) · [Releasing](#releasing) · [License](#license)
 
-## Features
+## What it does
 
-- Play, pause, step move by move or layer by layer, and scrub a timeline at any speed from 0.01× to 10000×
-- Timeline shows layer bands plus markers for filament changes, pauses and heating waits
-- **Filament changes** (Bambu Lab AMS, the `M620` … `M621` block of the G-code): the replay includes the printer's own cut, unload and load, which have no moves in the file, using the unload and load times the slicer books for them (`machine_unload_filament_time`, `machine_load_filament_time`; that is what the slicer's estimate contains, so the replay clock now agrees with it). While a change plays, a card at the bottom of the view shows the colours being swapped, what the printer is doing (cutting, unloading, loading, flushing, wiping, returning to the print) and how far through the change it is, the line type reads the same, and the timeline shows the change as a band from the old colour to the new one, with the phase in the hover text.
-- Live readout of the current layer, line type, actual vs. set speed, volumetric flow, acceleration and the G-code line being run
-- G-code panel: scroll through the whole file; it follows playback, and clicking a line jumps to that moment
-- Lines drawn with their actual cross-section from the G-code: scarf seams, Z contouring (Z anti-aliasing), variable-width walls and gap fill show their real width and height. Every line is drawn as an exact rounded tube (a capsule: the line thickened by its real width and height, round at both ends), and each pixel is worked out from where the view ray really meets it, for its shape, its lighting and its depth. So where a line runs on into the next move the surfaces simply meet as they do in the print: a curve made of short moves is one smooth line, a corner of any angle is round, a speck of a loop is one smooth blob and tight text strokes have no spikes; and a wide layer fully covers the one below it from any angle. An unretract (an extruder-only move) is never drawn as a blob, even after a travel to a spot on the bed that a float32 position cannot hold exactly (the parser keeps the head position in double precision)
-- Colour by line type, actual speed, set speed, volumetric flow, line height, line width, layer time or filament
-- Shading options: lit round lines, layer contrast, height shading or flat colours
-- **Anti-aliasing** (Options), changeable on the fly: *Browser default* (as before), *Off*, *Multisample 4×*, *Supersample 2×* and *Supersample, refined when still*. The browser's own multisampling smooths only the straight edges of each line; the round ends and joins are decided per pixel in the shader, so they stay hard whatever the browser does, and only supersampling (drawing at twice the width and height and averaging) smooths them, at about four times the drawing work. *Refined when still* draws cheaply while anything moves and, once the view has been still for a moment, sharpens it over eight slightly shifted supersampled passes (32 samples per pixel), then draws nothing more; it never runs while the tab is out of view. Exported pictures and videos follow the choice (a saved picture is always fully refined). The caption under the choice says how many samples this view's screen gives, which tells whether *Browser default* smooths anything at all. *Soften fine detail* (Off, *Thin lines*, *Thin lines and layer lines*) gives what is finer than a few screen pixels flat, steady shading, which calms the flicker and moire of a zoomed-out view; it fades out as you zoom in, and close-ups are not changed. *Thin lines* goes by the width of a line. *Thin lines and layer lines* goes by how thick the line looks from where you are, which is what matters for a wall seen from the side, where each layer is only a pixel or so tall and the layer lines would otherwise beat against the pixel grid; zoomed out, the wall then looks smooth, and the layer lines fade back in as you zoom in. It costs no extra drawing time.
-- Print options: choose bed leveling, flow calibration, timelapse and the other printer flags in Bambu Lab G-code; blocks the printer would skip are not drawn or timed
-- Moving-bed view for bed slingers such as the Bambu Lab A1 and A1 mini
-- **A see-through plate from below.** Turn the view under the bed and the plate becomes see-through glass (its grid and outline stay, faintly), so you can look at the bottom of the print. From above it is solid.
-- **The buttons at the right of the view**, in three small boxes: **Camera** (Iso, Top, Front, Cam, Mine, Fit), **Mouse** (L↔R) and **Model** (Color, Travel, All Layers and its Opacity slider, the camera drop-down, Ghost, and the ghost's Opacity slider). The camera drop-down picks how the camera moves with the print: **Free** (it stays where you put it and the printer's own motion shows; the default), **Follow** (it glides along with the nozzle; F) or **Fixed** (the camera, the bed and the print stay still and only the nozzle moves, even on a bed-slinger; X). It was two buttons, Follow and Fixed; the setting carries over. Click a box's heading to fold it away to just that heading, and again to open it; the tab remembers which are folded. The printer card sits to the left of the boxes. The top bar keeps Export and Options. The legend at the bottom right stops under the boxes and scrolls in a short window, or moves beside them when there is no room under them.
-- **All Layers** (the Model box; L): lit, every layer printed so far is drawn; out, only the layer being printed (this was the **Layer only** button, the other way round, and the setting carries over). The **Opacity** slider under it sets how solid the layers under the one being printed are, from 1.00 (solid, as always) to 0.00 (not there at all, the layer being printed alone); the layer being printed stays solid. In between, the printed part looks see-through as one piece (you see its outside, each pixel taken once), not like every line inside it piled up. Greyed out while All Layers is off. Click the number beside it to type a value, as with the ghost's Opacity. Both Opacity values and which boxes are folded are kept with the plugin's settings, so they survive a restart of OrcaSlicer.
-- **Model shadow** (Options, or the **Ghost** button in the Model box, lit while it is on, greyed out when there is no model to show: no print open, the page not running in OrcaSlicer, or no model found for the print; its tooltip says which, and switching the option in Options off and on looks again; the **Opacity** slider under it sets the ghost's opacity, from 0.00 (not there at all) to 1.00 (solid), 0.22 to begin with, as it always was (or click the number beside "Opacity" and type one: Enter or clicking away sets it, Escape leaves it, `45%` is 0.45, a number out of range is brought inside it); it sets the ghosted lines with it, evenly from nothing through how they always looked (at 0.22) to solid: the see-through supports (drawn as one see-through body, the nearest line of them coloured once, so dense supports do not pile up to solid) and the faded layers already printed with All Layers off, and stays usable for those lines when there is no model): a faint, smooth ghost of the model itself, like OrcaSlicer's own, in the colour of the filament. It is the real mesh as OrcaSlicer holds it, not something rebuilt from the toolpaths (that would show the layers): the tab tells the plugin the size and place of the print it has loaded, the plugin finds the model parts that match among the objects OrcaSlicer has open (a project can hold other objects, other plates or another model altogether; modifiers, negative volumes and support blockers are left out), puts them in the print's frame and sends the triangles. Only what is above the layer being printed is drawn, so the shadow shrinks as the print grows; with All Layers off the model is cut at the layer being printed in the same way, and the layers below it are drawn from the printed lines themselves: the shell they made (outer and overhang walls, top and bottom surfaces, without infill or the purge tower), as many of them as are printed, instead of the raw model. The supports are drawn too, apart from the shell, since the model has none: the ones printed so far, under the layer being printed, and the ones still to be printed (in the normal view as well, wherever the shadow is on), as a see-through ghost like the shadow itself; with *Lines in colour* the printed supports are in the colours of the view. **Layers already printed (All Layers off)**, under the shadow option, chooses how: *Ghosted lines* (the default: the filament's colour faded into the background, so the current layer stands out), *Lines in colour* (the colours of the view, as in the full view) or *The model's shape* (the earlier behaviour: the whole model as a shadow, nothing under the layer but the supports printed so far). It applies when All Layers is off and the shadow is on, and a print with no outer walls or surfaces marked in its G-code keeps the whole model. If the model open in OrcaSlicer is not the one that was printed, the tab says so (with both sizes) instead of drawing something wrong. The model is kept with the slice, the way the G-code is: it is saved (as `.captures/<id>.model`, next to the slice's G-code) the moment the print is sent with the shadow on, or the first time the tab shows the shadow for it, and it goes when that slice is dropped from the history. So the shadow still works after you open another project while the print runs; Live and re-opening a saved slice use the saved copy. Without a saved copy it needs the project to still be open in OrcaSlicer. Parts of one size (variants of a design on separate plates, say) cannot be told apart by size: when several sets of objects fit about equally (sets of the same objects count as one only when they are laid out alike; the same parts arranged another way are different prints), the plugin first favours the set that stands where the print does on its own plate (the print's coordinates are its plate's, and the project puts the plates 1.2 beds apart), then compares the first layer's outer walls in the print's G-code with the outline of each candidate cut just above the bed and takes the one whose outline clearly matches best (the same shape wherever the plate puts it); parts with the same outline are told apart by how well their names are in the name of the job that was sent (which holds the plate's name), and failing that the first is taken. The Problem report's "last search for the print's model" says which sets fitted, the outline scores and what was taken. Any combination of the project's objects can be the print (an object may have been left out), and a model that is only a few mm off in size (settings that resize a print) is used and the tab says so; it is not saved. When the print's outline is bigger than the model because something printed apart from it counts as part of the shell (a prime tower the G-code does not label as one, say), the tab also sends the sizes the outline has without its separate pieces, and the plugin tries those, but only when the outline as a whole fits nothing. The model is placed by the middle and the top of the print, and (for an exact fit only) stretched by the little that settings such as compensation make of the difference, so that its edges are where the print's are: the walls run through the middle of the lines as drawn, so the model reaches half the walls' width past them. The scale used is in the problem report. The print is measured by its outer and overhang walls (the top and bottom surfaces lie inside them), so a stray line the slicer tagged as a surface, such as a skirt loop, cannot stretch the measure. A model that matches only roughly is kept with the slice too (marked as rough; an exact match replaces it later), so a print is not left without its shadow. If nothing is open in OrcaSlicer and nothing was kept, the tab says to open the project it was sliced from and switch the shadow off and on. A model over 800 000 triangles is thinned to fit when it is made of copies of a few meshes (a plate of many small parts, say): each different mesh is read once, thinned by merging its vertices on a grid, and placed as often as it stands (up to 1.2 million triangles of different meshes are read for this; the Problem report says what was thinned). Past that it is skipped. Without numpy (OrcaSlicer does not ship it) the mesh is read a vertex at a time, which takes a moment on a large model; with numpy installed the plugin uses OrcaSlicer's own matrices. **Playback Local diagnostics** shows what OrcaSlicer reports about the model
-- Mouse navigation set up the way OrcaSlicer's is. OrcaSlicer's **Preferences → Control** gives each mouse button its own action, **Left**, **Middle** and **Right Mouse Drag**, each None, Pan or Rotate (it starts with Rotate, Pan and Pan), and has **Reverse direction of zoom with mouse wheel**. A plugin cannot read OrcaSlicer's preferences (the API does not offer them, and the settings file is closed to plugins on purpose, as it holds account and printer access codes), so Options has the same three settings and the same checkbox, to be set to match yours. They are remembered, so it only has to be done once. The tab starts with OrcaSlicer's own defaults, and the rotate button pans while Shift, Ctrl or Cmd is held. The **L↔R** button at the top right of the view swaps the left and right buttons in one click, and its tooltip says what each button does now. The wheel and pinch zoom
-- The layer being printed is shown large, in the accent colour, with the total beside it and a progress bar under it
-- **The large timer** (upper left) shows the time passed, with the total beside it. Click it, or use Options → *Large timer shows*, to show the time left instead (*2:35 left of 4:43*); the row below it in the panel then shows the time passed. Which one is kept with the settings.
-- **The info box keeps its width.** The box in the upper left is always 260 px wide (it was 250 to 386 px, growing and shrinking with the length of the G-code line shown at its foot). The details fit in it; a longer G-code line is cut off with an ellipsis and hovering over it shows the line (up to its first 160 characters). With the G-code listing open the box is 466 px wide, as before, and it is never wider than the view.
-- Camera modes for the 3D view: **Follow** (F) glides the camera along with the nozzle. **Fixed** (X) keeps the camera, the bed and the print still and moves only the nozzle, even on a bed-slinger whose bed would otherwise slide under it. With neither on, the camera stays where you put it and the printer's own motion shows. Switching between them never makes the print jump on screen
-- **Your own view.** Set the camera the way you like it (turn, zoom, move) and press **Shift + Mine** (or Options → *Save the current view as mine*). **Mine** then goes back to it at any time. The first view you save also becomes the one new prints open in, and **Fit** frames the print in it; Options → *New prints open in* switches that between your view and the isometric view, and *Forget it* removes it. The view is kept relative to the print (its direction, how far away and how far off the middle of the print it looks), so it suits prints of any size. One set from **Cam** keeps the camera's lens, so it comes back exactly as you saw it. A print loaded over one it overlaps keeps the camera as it is, as before.
-- Shows the print you last sent to the printer, and keeps showing it until you send another. When you send a print (or start one) from OrcaSlicer, the tab switches to the slice that was sent, every time, without asking: the same model sliced again with other settings is a different G-code, so the tab never assumes the one on screen is the one that was sent. Until then nothing you do in OrcaSlicer touches it: slicing again, editing, opening another project, none of it changes the tab or asks about it, and it is still there when you close and reopen the tab. A tab with nothing loaded opens the print that was sent (before any print has been sent, the newest slice), and **Latest slice** loads the newest slice when you want to look at it
-- **Idle when you are not looking at it.** When you leave the tab (another OrcaSlicer tab, a minimised window, one covered by others; on Windows, another window too) playback pauses (optional) and the tab does nothing at all: it draws no frames, runs no timers, and fetches, reads and asks for nothing; the plugin closes the tab's connections to the printer (Live and the camera; background learning, when it is on, keeps its own) and posts nothing to the tab. Coming back starts it all again, shows the print that was sent meanwhile, and Live and the camera reconnect. OrcaSlicer does not always tell a plugin's page that its tab was hidden, so the tab goes by several signals: the page being hidden, the keyboard focus moving to something outside it (not on the Mac, where OrcaSlicer does say when the page is hidden: there a window you can see stays live, focus or not), or (as a last resort) it being drawn less than once a second. The local build's **Playback Local diagnostics** shows what is running for the tab, when it last left and came back, and how long each request kept OrcaSlicer's interface waiting. On Windows, a tab you watch from a second monitor, with OrcaSlicer's focus elsewhere, counts as out of view (and Live stops); click into it to bring it back. On the Mac it stays live, so two OrcaSlicer windows side by side can each follow a printer
-- **Playback does not pause by itself.** A loss of focus alone (a pop-up menu, a dialog, a notification, a click in another part of the window) is no longer taken as leaving the tab: it counts only if the focus has not come back, and the page has not been used, within 4 seconds, and playback is then paused where it was when the focus went. A tab that is hidden is still acted on at once. A slow frame in a page you are using (the pointer or the keys moved in it) is no longer taken for a hidden tab. When playback does stop on its own, the Problem report's *playback stops* line says why and when (you left the tab and how, the end of the print, a print loaded, the export dialog opened, Live switched on, or a focus loss that was ignored), and a debug recording notes the same.
-- **Problem report** (Options → Problem report, or click an error message): the messages the tab shows vanish after a few seconds, so the report keeps them, together with what the tab is showing, what it asked the plugin for, what the print's lines cover by kind (with their extents) and the separate pieces its shell is made of, and the plugin's side: how the last search for the print's model went (every object it saw and where, and how close the nearest set came), which saved slice each print that was sent was tied to and why, the printer's job, what is in OrcaSlicer's temp folder, the plate files it knows of and what was done about them, what is running, and how long requests kept OrcaSlicer waiting. **Copy** puts it on the clipboard (or selects it, if the web view has no clipboard) to paste where you are getting help. It holds no passwords or access codes
-- Export: videos (MP4, WebM, GIF) of the whole print, the current layer, a range of layers, the time between two events or any time span, at a chosen speed, size and frame rate; pictures (PNG, JPEG, WebP) of the 3D view or of the whole window with its panels
-- Also opens `.gcode` and `.gcode.3mf` files directly
-- **Live**: follows a print that is running on a Bambu Lab printer. The preview stays on the layer and percent the printer reports, so you can watch the print here instead of the camera (see [Live](#live))
-- **Idle printers are let go of**: two minutes after a printer stops printing, Live and background learning close their connection to it (a printer answers only a few, and OrcaSlicer needs one to send a print). Live looks again every 2 minutes, background learning every 5, and sending a print from OrcaSlicer connects again at once. While it rests the badge says *not connected, looked at every 2 min*, the printer card shows the last report, and the camera is off (*Look now* in its box shows it for a few minutes); it all comes back when a print starts.
-- **Video cameras are limited**: the camera of an X1, H2, P2 or X2 printer streams only while its Playback window is the one you are using (it pauses a few seconds after you click elsewhere and comes back when you click in the window); while you are using the window it runs as long as its box is open. A stream that keeps dropping is tried less and less often. A1 and P1 cameras, Live and the printer card are not limited.
+- **Plays the print in real time.** Every move is timed by a motion planner that models acceleration and cornering, and the clock is synced to OrcaSlicer's own time estimate, so what you watch lines up with the print time OrcaSlicer reports.
+- **Follows a live print** (Bambu Lab). The preview stays on the layer the printer is printing, so you can watch it here instead of the camera.
+- **Shows the printer's camera** beside the preview.
+- **Learns your printer's real timing** from every print, so the next replay needs less correcting.
+- **Handles several printers at once**, including two-nozzle printers such as the X2D.
+
+**Which printers**
+
+| Part | Works with |
+|---|---|
+| Playback, the view, the ghost, export | G-code for any printer (Marlin and Klipper limits are read from the G-code). Tested on Bambu Lab only |
+| Live, the camera, the printer card, learned timing | Bambu Lab printers on your local network |
+
+See [CHANGELOG.md](CHANGELOG.md) for what changed in each version.
 
 ## Install
 
-Requires an OrcaSlicer build with the Python plugin system (releases after 2.4.2, or a nightly).
+**Requires** an OrcaSlicer build with the Python plugin system: a release after 2.4.2, or a nightly. Installing from Orca Cloud needs OrcaSlicer 2.5.0 or later.
+
+**From Orca Cloud:** find **Real-time G-code Monitor** in OrcaSlicer's Plugin Hub and install it.
+
+**From a file:**
 
 1. Download [`dist/orca_playback.py`](dist/orca_playback.py).
-2. In OrcaSlicer open **Plugins → Install local plugin** and pick the file, then activate it.
+2. In OrcaSlicer, open **Plugins → Install local plugin**, pick the file, and activate it.
 3. A **G-code Monitor** tab appears in the top bar, with the logo as its icon.
 
-### Recommended setup
+**Recommended: add the capture step.** In the **Process** settings (Advanced mode), go to **Others → Slicing Pipeline Plugin** and add **Playback capture**.
 
-In the **Process** settings (Advanced mode), go to **Others → Slicing Pipeline Plugin** and add **Playback capture**. New slices then load with no permission prompts. Bambu Lab printers are captured on every slice; other printers when you export or send.
+- New slices then load with no permission prompts.
+- Bambu Lab printers are captured on every slice; other printers when you export or send.
+- Without it, **Latest slice** reads OrcaSlicer's temporary G-code instead, and OrcaSlicer asks once for permission to read it.
 
-Without it, **Latest slice** reads OrcaSlicer's temporary G-code instead, and OrcaSlicer asks once for read permission.
+## Using the tab
 
-### Camera over the view
+### Playing a print
 
-The **Camera** button (or **V**) shows the printer's own camera in a box over the 3D view, so the preview and the real print are side by side. Drag the box by its title bar, resize it by the corner; it remembers where you put it. It needs the printer's address and access code, the same ones Live uses (it asks for them the first time).
+- **Play, pause, step** move by move or layer by layer, and scrub the timeline at any speed from 0.01× to 10000×.
+- **The timeline** shows layer bands, with markers for filament changes, pauses and heating waits.
+- **The info box** (upper left, 260 px wide) shows the layer being printed, large, with the total and a progress bar, and below it the line type, actual and set speed, volumetric flow, acceleration and the G-code line being run. A long G-code line is cut short; hover over it to see it.
+- **The large timer** shows the time passed, with the total beside it. Click it (or Options → *Large timer shows*) to show the time left instead, such as *2:35 left of 4:43*.
+- **The G-code panel** lists the whole file, follows playback, and jumps to a line's moment when you click it.
+- **Filament changes** (Bambu Lab AMS) are played with the printer's own cut, unload and load, using the times the slicer books for them, so the clock agrees with the slicer's estimate. A card at the bottom of the view shows the colours being swapped, the step (cutting, unloading, loading, flushing, wiping, returning) and how far through it is. The timeline shows the change as a band from the old colour to the new. On a two-nozzle printer, a switch to the other nozzle when it already holds the filament wanted is shown and timed as a nozzle switch, not a filament change.
+- **Print options** let you choose bed leveling, flow calibration, timelapse and the other flags in Bambu Lab G-code. Blocks the printer would skip are not drawn or timed.
 
-- It reads the camera stream of **A1 and P1 series** Bambu Lab printers (a TLS connection on port 6000 that sends JPEG pictures, about 4 a second at most) and the video of the **X1, H2, P2 and X2D series** (H.264 over RTSPS on port 322; switch on *LAN Only Liveview* on the printer). The pictures reach the tab over a stream from the plugin on this computer only (127.0.0.1), not through OrcaSlicer's page messages, which kept everything they were given.
-- **The print moves out of the way.** When the box would cover the print, the view is moved over (only the camera is panned) just far enough to be clear of the box, sideways where it can, and goes back when the box is closed. It is worked out when the box comes up, when you move or resize it and when you choose a view, not while you turn or zoom. A print larger than the space beside the box is moved as far as it helps. A view you save is saved without this shift. The print here, and what the view buttons frame, is the print itself, not the lines the start G-code draws first (an A1's purge line along the front edge of the bed).
-- Depending on the printer, its LAN live view may have to be allowed, and the camera accepts few viewers at once: close the camera view in OrcaSlicer's Device tab first. If the camera closes the connection right after signing in, the box says so.
-- Out of view, the camera connection is closed (and opened again when you come back), so no pictures are sent and the camera is free for the printer's own screen or the Device tab. Read-only. In the local build, **Playback Local diagnostics** has a **Test the camera** button that reports the first picture, its size and how many arrive.
+**Keyboard shortcuts**
 
-### A separately named local copy
+| Key | Does | Key | Does |
+|---|---|---|---|
+| Space | Play / pause | T | Travel moves on / off |
+| ← → | Step one move | L | All Layers on / off |
+| ↑ ↓ | Step one layer | F / X | Follow / Fixed camera |
+| Home / End | Start / end of the print | C | Camera's own view (Cam) |
+| + / − | Faster / slower | G | G-code panel |
+| E | Export | V | Camera box |
 
-To try your own changes next to the published plugin, build the local variant:
+### Which print it shows
 
-```
-python3 build.py --local     # writes dist/orca_playback_local.py (git ignores it)
-```
+- **The print you last sent.** When you send (or start) a print from OrcaSlicer, the tab switches to that slice, every time, without asking. The same model sliced with other settings is a different G-code, so the tab never assumes the one on screen is the one sent.
+- **Nothing else moves it.** Slicing again, editing or opening another project doesn't change the tab, and the print is still there when you close and reopen it.
+- **Latest slice** loads the newest slice when you want to look at it. A tab with nothing loaded opens the print that was sent (or, before any send, the newest slice).
+- **Open…** opens `.gcode` and `.gcode.3mf` files directly.
 
-It is the same plugin under its own names, so OrcaSlicer treats it as a different plugin and the two cannot be mixed up: **Real-time G-code Monitor Local** in the Plugins window, a **G-code Monitor Local** tab, and **Playback Local capture** under Process → Others → Slicing Pipeline Plugin. Install it with **Plugins → Install local plugin**. Each keeps its own settings and captured G-code. The first time the released plugin opens on a computer that has the local build, it copies the local build's printers and settings.
+### The view
 
-**Updating it without reinstalling.** Uninstalling and reinstalling after every build also makes OrcaSlicer forget the permissions it asked about. Instead overwrite the installed copy in place:
+The buttons at the right of the view sit in three boxes. Click a box's heading to fold it away, and again to open it; the tab remembers which are folded.
 
-```
-python3 tools/deploy_local.py --build     # builds (python3 build.py --local), finds the installed copy, overwrites it
-```
+| Box | Buttons |
+|---|---|
+| **Camera** | Iso, Top, Front, Cam (the printer camera's own angle), Mine (your saved view), Fit |
+| **Mouse** | L↔R: swaps the left and right mouse buttons; its tooltip says what each does now |
+| **Model** | Color, Travel, All Layers and its Opacity, the camera drop-down, Ghost and its Opacity |
 
-then, in OrcaSlicer, open **Plugins**, right-click **Real-time G-code Monitor Local** and choose **Reload** (or **Delete cache and reload** if it still behaves like the old build). Local builds carry a build number that is set by hand in `src/local_build.txt` (next to the version in `src/changelog.json`), raised whenever the code changes; building only reads it and never changes it. The number is at the bottom left of the Playback view ("Local build 12"), on the about line at the bottom of the Options menu, and at the end of the plugin's description in the Plugins window, so you can see which build is running, whatever the clocks say. The script only ever replaces a plugin named exactly "Real-time G-code Monitor Local", or "Real G-code Playback Local" as it was called before 2.0.0 (never the published one); `--dry-run` shows what it would do, and `--data-dir` or `--target` help when OrcaSlicer keeps its data somewhere unusual. It needs the plugin to be installed once the usual way (**Plugins → Install local plugin**).
+The top bar keeps **Export** and **Options**. The printer card sits to the left of the boxes.
 
-The local build also has a **Playback Local diagnostics** script (Plugins window → expand the plugin → tick it → **Run**). It opens a window that shows what OrcaSlicer lets the plugin see (API names, the current printer preset's connection-looking keys with secrets only described, a live list of device and print events) and can test the link to the printer with the settings saved for Live. Serial numbers are shortened in the report, and a copy is saved in the plugin's folder.
+- **The camera drop-down** sets how the camera moves with the print:
+  - **Free** (default): it stays where you put it, and the printer's own motion shows.
+  - **Follow** (F): it glides along with the nozzle.
+  - **Fixed** (X): the camera, bed and print stay still and only the nozzle moves, even on a bed slinger.
 
-## Live
+  Switching never makes the print jump on screen.
+- **Your own view.** Set the camera how you like it and press **Shift + Mine** (or Options → *Save the current view as mine*). **Mine** goes back to it at any time.
+  - The first view you save is also the one new prints open in, and **Fit** frames the print in it. Options → *New prints open in* switches between your view and the isometric view; *Forget it* removes it.
+  - It is kept relative to the print, so it suits prints of any size. One saved from **Cam** keeps the camera's lens.
+- **All Layers** (L): lit, every layer printed so far is drawn; out, only the layer being printed. Its **Opacity** slider sets how solid the layers below the current one are, from 1.00 (solid) to 0.00 (gone); the current layer stays solid. It was called **Layer only**, the other way round; the setting carries over.
+- **Opacity values can be typed:** click the number beside "Opacity", type 0 to 1 (or a percent, such as `45%`) and press Enter. Escape leaves it. Both Opacity values are kept with the plugin's settings, so they survive a restart.
+- **A see-through plate from below.** Turn the view under the bed and the plate becomes see-through (its grid and outline stay, faintly), so you can see the bottom of the print.
+- **Bed slingers** such as the A1 and A1 mini get a moving-bed view.
+- **Mouse buttons like OrcaSlicer's.** A plugin can't read OrcaSlicer's preferences (its settings file holds account and printer access codes, so it is closed to plugins). Options has the same three settings as OrcaSlicer's **Preferences → Control** (Left, Middle and Right Mouse Drag, each None, Pan or Rotate) and **Reverse direction of zoom with mouse wheel**. Set them once to match yours. The rotate button pans while Shift, Ctrl or Cmd is held.
+
+### Colours, shading and smoothing
+
+- **Colour by** line type, actual speed, set speed, volumetric flow, line height, line width, layer time or filament.
+- **Shading:** lit round lines, layer contrast, height shading or flat colours.
+- **Lines at their real size:** each line is drawn as a rounded tube of its real width and height from the G-code, so scarf seams, Z contouring, variable-width walls and gap fill look as printed.
+- **Anti-aliasing** (Options): *Browser default*, *Off*, *Multisample 4×*, *Supersample 2×*, or *Supersample, refined when still*. Only supersampling smooths the round ends and joins of lines.
+- **Soften fine detail** (Options) calms the flicker and moiré of a zoomed-out view, and fades out as you zoom in.
+
+Details: [docs/drawing.md](docs/drawing.md).
+
+### The model's ghost
+
+A faint, smooth ghost of the model itself, like OrcaSlicer's own, in the filament's colour. Only what is still to be printed is drawn, so it shrinks as the print grows.
+
+- **Turn it on** with the **Ghost** button (Model box) or Options → **Model shadow**.
+- **Its Opacity slider** runs from 0.00 (gone) to 1.00 (solid); 0.22 is the default. It also sets the ghosted supports and the faded layers below.
+- **Greyed out** when there's no model to show: no print open, the page not running in OrcaSlicer, or no model found. The tooltip says which.
+- **It's the real mesh**, found among the objects open in OrcaSlicer and matched to the print by size, position and first-layer outline. A different model open in OrcaSlicer is reported, not drawn wrong.
+- **Kept with the slice** when the print is sent, so it still works after you open another project.
+- **Supports** still to be printed show as a see-through ghost too.
+- **With All Layers off**, Options → **Layers already printed** chooses how the layers below look: *Ghosted lines* (default), *Lines in colour*, or *The model's shape*.
+
+Details (how the model is found, placed, kept and thinned): [docs/model-ghost.md](docs/model-ghost.md).
+
+### Exporting videos and pictures
+
+- **Videos** (MP4, WebM, GIF) of the whole print, the current layer, a range of layers, the time between two events, or any time span, at a chosen speed, size and frame rate.
+- **Pictures** (PNG, JPEG, WebP) of the 3D view, or of the whole window with its panels.
+- **Where they go:** OrcaSlicer's page can't open a Save dialog, so files go into the plugin's own `exports` folder. The Export dialog shows the full path with a Copy button.
+- **Exact length:** videos are rendered frame by frame, so length, frame count and size are exactly what the dialog says, however fast the computer is. Inside OrcaSlicer the bundled encoders are used (about 10 frames a second at 1080p); in a browser with WebCodecs, the graphics card's.
+
+### When you leave the tab
+
+- **Idle when out of sight.** When you leave the tab (another OrcaSlicer tab, a minimised window, one covered by others; on Windows, another window too), playback pauses (optional) and the tab does nothing: no frames, timers or requests. The plugin closes the tab's connections to the printer (Live and the camera; background learning keeps its own). Coming back starts it all again and shows any print sent meanwhile.
+- **On the Mac**, a window you can see stays live whether or not it has focus, so two OrcaSlicer windows side by side can each follow a printer.
+- **On Windows**, a tab watched from a second monitor while OrcaSlicer's focus is elsewhere counts as out of view. Click into it to bring it back.
+- **Brief focus losses are ignored.** A pop-up menu, dialog, notification or click elsewhere in the window counts as leaving only if focus hasn't come back within 4 seconds. The Problem report's *playback stops* line says why playback last stopped.
+
+## Live: follow a print on a Bambu Lab printer
 
 Live keeps the preview on the point of the print that is actually running on your printer.
 
-1. Slice and send the print as usual, then open the **G-code Monitor** tab (the G-code of the print must be the one on screen).
-2. Press **Live**. The first time, enter the printer's address, serial number and access code (all on the printer's screen) and press **Save and go live**. The gear button next to **Live** reopens these settings.
-3. The badge in the top bar shows what the printer reports (layer, percent, paused, finished). Scrubbing, stepping or pressing play leaves Live.
+### Setting it up
 
-How it follows: the plugin listens to the printer's status over its local (LAN) MQTT connection and sends the layer counter and the whole percent to the tab. Each one pins the print to a stretch of the timeline. The clock runs inside that stretch at the printer's own speed and waits at the end of the printer's layer, so it never gets ahead of the printer, and heating and pauses (which the plan does not time) cannot make it drift. The printer's speed is its speed mode as it reports it (Silent 50 %, Standard 100 %, Sport 124 %, Ludicrous 166 %, as a share of the Standard speed the G-code's times are made for); the badge shows what the clock follows, for example `Sport ×1.24`. The tab also works out where in the file the printer is, as closely as it can, from everything the printer reports: (1) *Report age.* A report is old when it arrives (the printer sampled it, the network carried it, and what changed in it changed some time since the last one). The tab learns how often reports come and puts the clock where the printer already is, not where it was when it said so; that removes the replay running about a second behind. (2) *Real pace.* Every time the layer or the percent moves on, the printer has just crossed a known place in the file at a known time. The tab fits the printer's real speed through the file from the last few minutes of these crossings (a middle value, so one late report or one slow layer hardly moves it) and runs the clock at that pace. It learns only while the printer is printing normally, never while it heats, changes filament or is paused, and starts again for every print and speed change. A report that comes after a silence of more than six seconds (the tab was away, the link dropped) is not taken for a crossing, because the printer may have crossed that place long ago. The tab also keeps the pace averaged over the last several minutes, which a short stretch hardly moves; the problem report shows it as `over minutes`. (2b) *Coming back.* While the tab is out of view nothing runs, and the printer goes on printing. If it was printing normally and had been heard from just before you left, then on return the clock moves on by the time you were away at that slow average, and the first report from the printer, which says which layer and percent it is in, puts it inside that stretch. If you leave again before that first report arrives (a quick flick between tabs), the clock goes on from where it was put, at the same pace, for up to half an hour in all without a report; one recording had a 13 s error from exactly that. Before this the clock restarted at the beginning of the printer's current layer or percent step, so it was behind by however far into it the printer already was; in one recording that was 45 s in a 66 s percent step. (3) *The G-code line.* If the printer reports the number of the G-code line it is executing (`mc_print_line_number`), the tab looks that line up in the file and steers the clock to it, which keeps the replay within a second or so of the printer even where layers differ a lot from the slicer's times. A line number is used only once it has proved itself: it must keep agreeing with the printer's layer, must move forward, must belong to this file, and must keep a steady distance from the layer and percent changes (any steady lead it has over the real motion is measured and allowed for); it is dropped again if it stops doing so, and the replay then falls back to (1) and (2). Whether your printer sends it is shown in the Problem report and in Test link. The badge's tooltip and the Problem report (line `live clock`) say what the tracker knows: the pace, how many crossings it has, how old reports are on arrival, and whether the line number is reported and trusted. While the printer says it is changing filament, the clock is held to that filament change. A paused printer stops the clock; a printer that goes silent freezes it and the badge says so.
+1. Slice and send the print as usual, then open the **G-code Monitor** tab.
+2. Press **Live**. The first time, enter the printer's **address, serial number and access code** (all on the printer's screen) and press **Save and go live**. The gear beside **Live** reopens these settings.
+3. When OrcaSlicer asks for permission to connect, answer **Yes** (it's remembered). Live keeps retrying while the prompt is open.
 
-- **While the printer gets ready** (heating the bed or chamber, cleaning the nozzle, loading filament, levelling) the clock waits, because how long that takes varies from print to print. The time left is then that of the printing itself, marked *after setup*, and it starts counting down when layer 1 begins. The clock waits in the same way when the printer stops for such a thing in the middle of a print.
-- **Printer card:** while Live is on, a card at the top right of the view, beside the view buttons, shows what the printer is doing (printing, paused, heating the nozzle, changing filament, an error code), the nozzle and bed temperatures against their targets (highlighted while they are still warming up or cooling), and the part, aux and chamber fan speeds. It is hidden when the printer's data is old, and can be turned off under Options. Fan speeds are the printer's exact ones (its packed `fan_gear` number) as a percentage, or, when a printer does not report them, its 16 steps, which round down (a fan at 10% then shows 7%), and the stage names come from lists the community keeps for these printers; **Test the link** in the diagnostics shows the raw values, and decodes the printer's packed `fan_gear` number into its three fans. The card always has the same three fan rows, but a fan the printer model does not have shows a dash instead of a number: a printer reports all three fan slots, and an A1 fills its non-existent chamber slot with a copy of another fan's speed. The model is read from the code a serial number starts with (A1 `039` has no chamber fan, A1 mini `030` has no aux or chamber fan); any other model shows all three as reported, and the tooltip of each value has the number the printer actually sent. Below the fans, a **Replay speed** section lets you watch the replay's clock adapt to the printer: *Speed mode* is the printer's own mode as a multiple of the speed the G-code's times were made for (for example ×1.24 Sport); *Learned* is the correction the tab has worked out from how fast the printer really moves through the file (×1.000 means the mode's speed is right; it is highlighted once it differs by more than 2%); *Replay at* is the multiple of real time the replay clock is running at, the mode times the learned correction; *Error* is how far the replay was from the printer the last time the printer crossed a layer or percent boundary, with the root-mean-square of the last ten (a minus means the replay was behind; a plus means it was ahead and waited at the end of the printer's layer; it turns orange above 5 s); *Line no.* says whether the printer reports the G-code line it is on and whether the tab trusts it, with how far ahead of the printer's position that line runs; and a small trace shows the replay's multiple over the last ten minutes, with the speed mode's own multiple as a dashed line. Under the trace, **Don't learn from this print** keeps the print you are following out of the learned timing, for a print whose times are not the printer's usual (an object failed, the print was stopped and started again): what it taught so far is taken back, nothing more is learned from it, and its recording is not learned from in the background. Press it again to learn from the rest of the print. If the replay is working, Learned settles and Error stays within a second or two; an Error that keeps the same sign and stays large means the clock is not keeping up with the printer. The same figures are in the Problem report (line `replay speed`). With two printers, each keeps its own replay speed readings: switching to the other one and back goes on from where they were.
-- **Live debug recording** (Options → Record Live debug data): for studying how well the replay follows a print. While it is on, the tab writes down what the live clock works from and what it does: every report from the printer with the moment it arrived (and, from the plugin, what each message from the printer held and when it arrived), the replay clock twice a second, what the tracker believed after each report (its pace, the crossings it has seen, whether it trusts the line number), how far off the replay was each time the printer crossed a layer or percent boundary, and when the tab was away (with the clock position it was moved to on return). It also holds the print in numbers (each layer's start and end in the plan, the percent markers, a coarse map from time to G-code line, and hashes that identify the file) and the Problem report. Switching it on starts the tracker afresh, so the log holds everything the tracker was told. **Save…** (in Options) writes it as one `rgp-debug-<print>-<date>.jsonl.gz` file, by default in the plugin's `exports` folder inside OrcaSlicer's data folder (the message and Options say where). **Save debug recordings in** (just below, in Options) puts it in a folder of your choosing instead, for instance one that is easy to open or share: give the full path of a folder on the computer (`~` is your home folder; it is made if it is not there, and a file is never overwritten, the name gets " (2)"). The recording is always written to the `exports` folder first and then copied to your folder in the background, because the first use of a folder makes OrcaSlicer ask for permission (answer Yes to each one; the tab keeps working while it waits and says that it is waiting, for up to about 90 s). If that folder cannot be used, or you answer No, the recording stays in the `exports` folder and the message says why, so a recording is never lost; the Problem report lists what happened to each saved file (how many tries, how long, and the first refusal's error). The setting applies to the debug recording only, not to exported videos and pictures; it is also saved by itself when the print ends (finished or failed, once at least 20 reports have been recorded), and starting a new recording saves an unsaved one first. The tab has to be in view while it records, like all of Live, so keep it in view for the print or the stretch you want studied. It stops at about 40 MB of text (some fifteen hours of printing). Send the file with the G-code. `node tools/replay_debug.js LOG [GCODE] [--layers] [--csv FILE] [--core FILE] [--as-recorded]` runs a log through the tracker in `src/core.js` offline: it shows the replay's error at each crossing, grouped by the length of the stretch since the last one, and, given the G-code, checks that it is the one that was printing. Without the G-code it uses the plan stored in the log (the layers and the percent markers), which is all the tracker needs unless the printer reports G-code line numbers. `--core FILE` runs the log through another `core.js`, for example a copy of the one that made the log (with `--as-recorded`) to compare it with the current one. Change the tracker and run it again on the same log to see what the change would have done to that print.
-- **Learned timing** (Options → *Learn the printer's real timing*, on by default): with Live on, the tab keeps track of how long the printer really takes, and times the next print with what it learned, so the replay needs less correcting. It keeps one small model for each speed mode (separately for slicer-synced and motion-planner timing): how long each kind of line takes against the plan (walls, infill, surfaces, supports, purge tower, other, travel, waits), what a layer change costs, how long the printer takes to start (heating, bed leveling, purging) and to change filament. It learns from the stretches between the layer and percent changes the printer reports while printing normally, from the start (printer idle, finished or failed, until the first layer) and from each filament change (the printer's own stage numbers, matched to the one change of the plan the printer can be in). What it learned is folded in when a print ends, when you leave the tab, and now and then during a long print; older prints weigh a little less each time, so it follows the printer as it wears or is retuned. A model is used once it has seen about 40 stretches, never to change a print's total to under half or over two and a half times the plan, and a speed mode without a model of its own uses the Standard one. The badge then reads *Learned from your printer*, and its tooltip gives the slicer's or planner's own estimate. The models are kept with the plugin's settings and nothing leaves your computer; **Forget what was learned** clears them, and unticking the box times prints with the plan again (and learns nothing). The Problem report has a *learned timing* section with each model's coefficients.
-- **Error overlay:** when the printer reports an error (an error code, a fatal or serious HMS message, a stop at a fault such as filament running out or the front cover falling, or a failed print) a big red overlay covers the view with what went wrong and what to do about it in Bambu Lab's own words (for example "AMS A Slot 1 filament has run out. Please insert a new filament."), which print and layer, and, small, the printer's codes (`0300-800B`, `HMS 0700-2000-0002-0001`). The badge and the printer card say it in short; their tooltips have all of it. A print somebody stopped is called cancelled, not an error. **Dismiss** hides it for that error only (the badge keeps saying ERROR); a different error brings it back, and so does the same error in a later print. It appears only while Live is on and the printer's data is fresh; the tab does nothing while it is out of view, so an error that happens meanwhile is shown when you come back. The explanations are the ones OrcaSlicer keeps on your computer for each printer model (the `hms` folder in its data folder and its resources), in English; nothing is looked up online. For a code without one, the overlay says so and which part of the printer it is about.
-- Bambu Lab printers only for now; depending on the firmware the printer may need LAN mode switched on.
-- Read-only: the only message the plugin sends is the request for a full status report.
-- Live shows the G-code of the print that is on the printer, not whatever was sliced last. Every slice is kept (the last 12, and always the last one sent to each printer), with its layer count, and the plugin remembers which slice a print or send job used. The model for the shadow is kept with the slice when it is sent. Live also looks again whenever a new print starts on the printer (after one that finished, stopped or was idle, or when the printer reports a different job id), even if the name and the layer count are the same as the last one's. When the printer's job changes, Live loads the saved slice whose layer count is the printer's. The plates of one project often have the same layer count and the same job name, so when several slices have it, the printer's percent and minutes left are held against each slice's own M73 timeline (its percent/minutes-left markers, or its header's total time), and only the slices that fit (within about a minute of the best fit) stay in the running; if none fits (another speed mode, a long pause) the minutes are not used. Of those left, one whose name is the job's is preferred, then one that was sent, then the newest. If the printer has not reported its minutes yet, the tab looks again once it has (up to three times, and only while it still shows what the last look chose). The Problem report says how many slices had the layer count, what the printer showed, and how far each timeline was off (line under "the printer's job when the tab last looked"). A print or send job started in OrcaSlicer is tied to the newest slice. OrcaSlicer does not slice when a plate file (`.gcode.3mf`) is sent, so its G-code never reaches the capture step, and nothing of it is left in OrcaSlicer's temp folder. When the printer's job has a layer count that no saved slice has, the plugin reads the plate G-code from the plate file itself (found through OrcaSlicer's own project and export events and its list of recent files, a file named like the printer's first) and saves each plate as a slice of its own; it does this as soon as the printer names the job, before it reports the layer count (while it is preparing), from the plate files on disk only, and the tab says it is looking meanwhile instead of that no slice matches; failing that, once the layer count is known, it reads the printer's own copy of the file over FTPS (the address and access code Live uses), once per file. The slice made earlier, and the model kept with it, are not touched. A slice that is the G-code of an earlier send's plate file is not taken for a print sent to the same printer after it: a plate file (`.gcode.3mf`) sent as it is writes no plate file of its own, and an older plate with as many layers (while the printer prepares, it still shows the last print's 100%, which no slice's time rules out) was shown in its place, with that print's model. A job's name says no plate, so within 30 minutes of a send, when the printer reports a running job whose layer count is another saved slice's, or whose minutes rule out the slice the send was tied to while another with the same layer count fits, the send is tied to that slice instead (the job's name, which holds the plate's name, is kept with the send). A slice with no model of its own takes the model of an earlier slice that fits it exactly.
-- If no saved slice has the layer count the printer reports (for example the print was sliced before this plugin captured it, or on another computer), the badge turns amber, only the percent is used, and you can open the file you sent with **Open…**.
-- OrcaSlicer asks for permission the first time Live connects to the printer. Answer **Yes** (a Yes is remembered): the prompt can open a moment after the first attempt, and Live keeps retrying while it is open (the badge says it is waiting). If the message says the operating system refused the connection, allow OrcaSlicer under System Settings → Privacy & Security → Local Network.
-- The access code is stored in this plugin's settings, in OrcaSlicer's data folder on your computer.
+Scrubbing, stepping or pressing play leaves Live.
 
-### Several printers and background learning
+**If it won't connect**
 
-- **Printers:** the picker beside **Live** switches between saved printers (or adds one). With two printers or more, the printer card has a button for each at its top, in place of its *Printer* heading: the printer followed is outlined, and pressing another follows it at once. Live, the camera, the learned timing and the Cam view are kept for each printer. Each printer's view is kept too: picking a printer again puts the view back exactly as you left it (where the camera stood and looked, and how far the print was moved over for the camera picture), even when its print has moved on meanwhile. Each print sent from OrcaSlicer is tied to the printer it went to, so two printers can print at once, the same model on both included, and each shows its own print.
-- **Background learning** (Options → *Also learn from prints the tab does not show*, on by default): while OrcaSlicer runs, the plugin keeps a connection to each saved printer and records what every print reports, also when this tab is closed or shows another printer. When the tab is next open it replays each finished recording against the print's saved slice, in the background (in a worker), and adds it to that printer's learned timing. Prints whose slice is not saved are skipped, and the problem report says why. Switch it off and nothing is recorded or connected for it.
-- **Two OrcaSlicer windows** (on the Mac a second project opens a second OrcaSlicer, each with its own copy of the plugin): the copies share the work. Each printer is recorded by one of them only, and a window that follows a printer live has it (the other copy lets go of it within a few seconds); a print being recorded stays one recording when it is handed over. Before, each copy kept its own connection to every printer, and an A1 or P1, which answers only a few connections at a time (each OrcaSlicer window, Bambu Studio and Bambu Handy take one), left the next one unanswered: Live in the second window stayed on "connecting". When Live cannot reach a printer, its badge now says *printer unreachable, retrying* and its tooltip says why, instead of "connecting" for ever. Its tooltip also counts the connections open to the printer from this computer, by program (each OrcaSlicer window keeps some of its own, and a window that sends a print can open one more to every printer): with two windows OrcaSlicer alone can fill an A1, and closing the other window's project frees its places.
-- **Two-nozzle printers (X2D, H2D):** the printer card shows the left and right nozzles (the one printing in bold), the chamber temperature and the fans by the printer's own names, which on the X2D change with its heating or cooling mode. A change to the other nozzle when it already holds the filament wanted is shown and timed as a nozzle switch, not a filament change.
+- **"The operating system refused the connection"**: on a Mac, allow OrcaSlicer under **System Settings → Privacy & Security → Local Network**.
+- **Some firmware needs LAN mode** switched on in the printer's settings.
+- **Badge says *printer unreachable, retrying*:** its tooltip says why, and counts the connections open to the printer from this computer, by program. A printer answers only a few at a time, and each OrcaSlicer window, Bambu Studio and Bambu Handy take one.
+- **Amber badge:** no saved slice matches the print (it was sliced before the plugin captured it, or on another computer), so only the percent is used. Open the file you sent with **Open…**.
 
-## Notes
+### What you see
 
-- Read-only: never changes your G-code or model.
-- Reading the model for the shadow keeps OrcaSlicer's interface waiting, so it is kept small: each distinct part is fetched once, boxes are taken from OrcaSlicer where it gives them, only the objects that turn out to be the print (one plate's worth, in a project of several) have their triangles read, and reading gives up after 8 seconds. A print of more than 800,000 triangles is thinned for the shadow (its distinct meshes may have up to 5 million together; thinning 1.2 million takes about 0.6 s, and it gives up at the same 8 seconds), and the thinned model is what is kept with the slice. When a print is sent the whole project is kept with its slice only if it is small (up to 250,000 triangles); a bigger one is kept when the tab shows its shadow, and then only the objects that printed.
-- No network access unless you save a printer: Live, the camera and background learning connect only to the printer addresses you entered (OrcaSlicer asks first), and the camera's local stream listens on 127.0.0.1 only. No files written outside the plugin's own folder.
-- Exports: OrcaSlicer's page can't open a Save dialog, so videos and pictures are saved into the plugin's own `exports` folder, and the Export dialog shows the full path with a Copy button. Videos are rendered and encoded frame by frame, so their length, frame count and size are exactly what the dialog says, however fast the computer is. Inside OrcaSlicer the bundled WebAssembly encoders are used (H.264 for MP4, VP8 for WebM; about 10 frames a second at 1080p); in a browser that has WebCodecs, the graphics card's encoder.
-- No extra Python packages to install.
-- Heating time is not counted. Bed leveling counts as 260 s, as in OrcaSlicer's estimate.
-- On Linux, OrcaSlicer's plugin sandbox blocks paths containing `conf` (its data folder is `~/.config/OrcaSlicer`), so Playback capture cannot work there; use Latest slice or open a file.
+- **The badge** in the top bar shows what the printer reports: layer, percent, paused, finished, and the speed the clock follows (such as `Sport ×1.24`).
+- **While the printer gets ready** (heating the bed or chamber, cleaning the nozzle, loading filament, levelling), the clock waits, because that varies from print to print. The time left is the printing itself, marked *after setup*, and counts down from layer 1. The same happens when the printer stops for such a thing mid-print.
+- **The printer card** (top right, beside the view buttons; can be turned off in Options):
+  - **Status:** printing, paused, heating, changing filament, an error, and the X2D's preparation stages by name. The card hides itself when the printer's data is old.
+  - **Temperatures:** nozzle and bed against their targets, highlighted while warming up or cooling. Two-nozzle printers (X2D, H2D) show both nozzles, the printing one in bold, and the chamber.
+  - **Fans:** part, aux and chamber, at the printer's exact speeds. A fan the model doesn't have shows a dash (an A1 has no chamber fan; an A1 mini has no aux or chamber fan). On the X2D the fans carry the printer's own names, which change with its heating or cooling mode. Each value's tooltip has the number the printer actually sent.
+  - **Printer buttons:** with two or more printers, a button for each at the top. The one followed is outlined; press another to follow it.
+  - **Replay speed:** how the replay clock adapts to the printer:
+
+    | Reading | Means |
+    |---|---|
+    | Speed mode | The printer's mode as a multiple of the G-code's speed (×1.24 for Sport) |
+    | Learned | The correction worked out from the printer's real pace (×1.000: the mode is right; highlighted past 2 %) |
+    | Replay at | The clock's multiple of real time: mode × learned |
+    | Error | How far the replay was from the printer at the last layer or percent change, and the RMS of the last ten (minus: behind; plus: ahead and waiting; orange above 5 s) |
+    | Line no. | Whether the printer reports its G-code line, whether the tab trusts it, and how far ahead it runs |
+    | Trace | The replay's multiple over the last ten minutes; dashed: the speed mode's own |
+
+    If the replay is working, Learned settles and Error stays within a second or two.
+  - **Don't learn from this print** (under the trace): for a print whose times aren't the printer's usual (an object failed, a stop and restart). What it taught so far is taken back, and nothing more is learned from it. Press again to learn from the rest.
+- **The error overlay:** when the printer reports an error (an error code, a serious HMS message, a stop such as filament running out, or a failed print), a red overlay says what went wrong and what to do, in Bambu Lab's own words, such as *"AMS A Slot 1 filament has run out. Please insert a new filament."*
+  - The printer's codes are shown small. The badge and the printer card say it in short.
+  - **Dismiss** hides it for that error only; a different error, or the same one in a later print, brings it back.
+  - A print somebody stopped is called *cancelled*, not an error.
+  - It appears only while Live is on and the printer's data is fresh. An error that happens while the tab is out of view is shown when you come back.
+  - The explanations come from the files OrcaSlicer keeps on your computer for each printer model (in English); nothing is looked up online.
+
+### How the clock keeps up
+
+In short: each layer and percent report pins the replay to a stretch of the timeline. The clock runs at the printer's speed mode inside that stretch, and never gets ahead of the printer. On top of that, the tab:
+
+- allows for how old each report is when it arrives;
+- learns the printer's real pace from the last few minutes of layer and percent changes;
+- moves the clock on by the time you were away when you come back to the tab;
+- steers to the exact G-code line, if the printer reports it and the line number proves reliable.
+
+Details: [docs/live.md](docs/live.md#how-the-clock-follows-the-printer).
+
+### Learned timing
+
+Options → *Learn the printer's real timing* (on by default). With Live on, the tab tracks how long the printer really takes, and times the next print with what it learned.
+
+- **What it learns:** for each speed mode (and separately for slicer-synced and motion-planner timing), how long each kind of line takes against the plan (walls, infill, surfaces, supports, purge tower, travel, waits, other), what a layer change costs, how long the printer takes to start (heating, leveling, purging) and the first layer, and how long a filament change takes.
+- **When it's used:** once a model has seen about 40 stretches. It never changes a print's total to under half or over two and a half times the plan. A speed mode without a model of its own uses the Standard one. The badge then reads *Learned from your printer*, and its tooltip gives the plan's own estimate.
+- **It keeps up with the printer:** older prints weigh a little less each time, so it follows the printer as it wears or is retuned.
+- **When it's saved:** what it learned is folded in when a print ends, when you leave the tab, and now and then during a long print. The models are kept with the plugin's settings.
+- **Your control:** **Forget what was learned** clears it; unticking the option times prints with the plan again. Nothing leaves your computer. The Problem report's *learned timing* section shows each model.
+- **The last 6 prints** of each printer are kept after they are learned from (compressed), to check timing changes against real prints (`tools/replay_kept.js`).
+
+### Several printers and windows
+
+- **Printers:** the picker beside **Live** switches between saved printers, or adds one. Live, the camera, learned timing, the Cam view and each printer's exact view are kept per printer.
+- **Two printers at once:** each print sent from OrcaSlicer is tied to the printer it went to, so two printers can print at once (the same model on both included), and each shows its own print.
+- **Background learning** (Options → *Also learn from prints the tab does not show*, on by default): while OrcaSlicer runs, the plugin records every print on each saved printer, even when the tab is closed or shows another printer. Next time the tab is open, it learns from each finished recording in the background. Prints whose slice isn't saved are skipped, and the problem report says why.
+- **Two OrcaSlicer windows** (on the Mac, a second project opens a second OrcaSlicer): their copies of the plugin share the work. Each printer is recorded by one window only, and a window following a printer live takes it over; a print being recorded stays one recording when it's handed over. With two windows, OrcaSlicer alone can fill an A1's few connections; closing the other window's project frees them.
+
+### Going easy on the printer's network
+
+A Bambu printer answers only a few connections at a time, and OrcaSlicer needs one to send a print. So:
+
+- **Idle printers are let go.** Two minutes after a print ends, Live and background learning close their connections. Live looks again every 2 minutes, background learning every 5, and sending a print reconnects at once. Meanwhile the badge says *not connected, looked at every 2 min*, the card shows the last report, and the camera is off (**Look now** in its box shows it for a few minutes). It all comes back when a print starts.
+- **Video cameras pause when you're elsewhere.** The camera of an X1, H2, P2 or X2 streams only while its window is the one you're using. It pauses a few seconds after you click elsewhere and comes back when you click in the window. A stream that keeps dropping is tried less and less often. A1 and P1 cameras aren't limited.
+- **Read-only:** the only message the plugin sends a printer is a request for a full status report.
+
+## Camera
+
+The **Camera** button (or **V**) shows the printer's camera in a box over the 3D view, so the plan and the real print are side by side. It uses the same address and access code as Live.
+
+- **Move and size it:** drag the title bar, resize from the corner. It remembers where you put it.
+- **The print moves out of the way:** when the box would cover the print, the view pans just far enough to clear it (sideways where it can), and goes back when the box closes. It's worked out when the box appears, moves or resizes, and when you pick a view, not while you turn or zoom. A view you save is saved without this shift. "The print" is the print itself, not the A1's purge line along the front of the bed.
+- **Which printers:**
+  - **A1 and P1 series:** JPEG pictures over TLS on port 6000, about 4 a second at most.
+  - **X1, H2, P2 and X2D series:** H.264 video over RTSPS on port 322. Switch on **LAN Only Liveview** on the printer.
+- **Few viewers at once:** close the camera view in OrcaSlicer's Device tab first. If the camera closes the connection right after signing in, the box says so.
+- **Out of view, it's closed**, so the camera is free for the printer's screen or the Device tab.
+- **Local only:** the pictures reach the tab through a stream on this computer (127.0.0.1), not OrcaSlicer's page messages.
+
+## Privacy and limits
+
+**Privacy and safety**
+
+- **Read-only:** never changes your G-code or model.
+- **No network access** until you save a printer. Live, the camera and background learning connect only to the printer addresses you entered (OrcaSlicer asks first). The camera's stream listens on 127.0.0.1 only.
+- **Files** are written only in the plugin's own folder.
+- **The access code** is stored in the plugin's settings, in OrcaSlicer's data folder on your computer.
+- **No extra Python packages** to install.
+
+**Known limits**
+
+- **Live and the camera are Bambu Lab only.** Other printers' G-code plays, but untested.
+- **Heating time isn't counted** in the plan (Live waits for it instead). Bed leveling counts as 260 s, as in OrcaSlicer's estimate.
+- **Linux:** OrcaSlicer's plugin sandbox blocks paths containing `conf`, and its data folder is `~/.config/OrcaSlicer`, so **Playback capture** can't work there. Use **Latest slice** or open a file.
+- **Large models** are thinned for the ghost past 800,000 triangles, and skipped if reading takes over 8 seconds.
+
+## Getting help
+
+- **Problem report** (Options → Problem report, or click an error message). The tab's messages vanish after a few seconds; the report keeps them, together with:
+  - what the tab is showing and what it asked the plugin for;
+  - how the last search for the print's model went;
+  - which saved slice each print was tied to and why, and the printer's job;
+  - what is running, and how long requests kept OrcaSlicer waiting.
+
+  **Copy** puts it on the clipboard to paste where you're getting help. It holds no passwords or access codes.
+- **Live debug recording** (Options → Record Live debug data) records how the replay followed a print, for study. See [docs/live.md](docs/live.md#live-debug-recording).
+- **Issues:** [github.com/whipstein/real-time-gcode-monitor/issues](https://github.com/whipstein/real-time-gcode-monitor/issues).
 
 ## Development
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for how to make changes. Commit titles follow Conventional Commits (`feat: …`, `fix: …`). **Note:** a push to `main` that changes the version in `src/changelog.json` publishes that version to Orca Cloud (see [Releasing](#releasing)).
+See [CONTRIBUTING.md](CONTRIBUTING.md) for how to make changes. Commit titles follow Conventional Commits (`feat: …`, `fix: …`).
+
+**Layout**
 
 ```
 src/
   core.js        G-code parser and motion planner (no DOM; runs in node)
   app.js         the player: Three.js scene, timeline, HUD, G-code panel, options
   page.html      page layout and styles
-  plugin.py      the OrcaSlicer plugin: Pages tab + slicing-pipeline capture step
+  plugin.py      the OrcaSlicer plugin: the tab, the capture step, Live, the camera
+  tab_icon.svg   the tab's icon (plain shapes: OrcaSlicer's SVG reader ignores CSS and filters)
   changelog.json single source for the version number and the changelog
 build.py         assembles dist/orca_playback.py and dist/playback.html
 test/            G-code generators, node tests, Playwright tests with a mock `orca` module
+tools/           deploy_local.py, replay_debug.js, replay_kept.js, make_logo.py
+docs/            detail pages, the logo, and HANDOFF.md (a row per build)
 ```
 
-Build:
+**Build and test**
 
 ```
-npm install          # three.js r147 and the export libraries, used only at build time
+npm install          # once: three.js r147 and the export libraries, used only at build time
 python3 build.py     # writes dist/orca_playback.py and dist/playback.html
+test/run_all.sh      # needs node, Python 3 and: pip install playwright && playwright install chromium
 ```
 
 `dist/playback.html` is the same player as a standalone page: open it in a browser and drop a G-code file on it.
 
-Test (needs node, Python 3 and `pip install playwright && playwright install chromium`):
+### A local build beside the released one
+
+To try changes next to the released plugin, build the local variant:
 
 ```
-test/run_all.sh
+python3 build.py --local     # writes dist/orca_playback_local.py (git ignores it)
 ```
+
+- **Its own names**, so OrcaSlicer treats it as a separate plugin: **Real-time G-code Monitor Local** in the Plugins window, a **G-code Monitor Local** tab, and **Playback Local capture** as the capture step.
+- **Its own settings and captured G-code.** The first time the released plugin opens on a computer that has the local build, it copies the local build's printers and settings.
+- **A build number**, set by hand in `src/local_build.txt` and raised with every change (building only reads it). It shows at the bottom left of the tab ("Local build 12"), on the about line in Options, and at the end of the plugin's description.
+- **Install it once** with **Plugins → Install local plugin**.
+
+**Updating it without reinstalling** (reinstalling makes OrcaSlicer forget the permissions it asked about):
+
+```
+python3 tools/deploy_local.py --build     # builds, finds the installed copy, overwrites it
+```
+
+Then in OrcaSlicer: **Plugins**, right-click **Real-time G-code Monitor Local**, **Reload** (or **Delete cache and reload** if it still behaves like the old build).
+
+- It only ever replaces a plugin named exactly "Real-time G-code Monitor Local" (or "Real G-code Playback Local", its name before 2.0.0), never the released one.
+- `--dry-run` shows what it would do; `--data-dir` or `--target` help when OrcaSlicer keeps its data somewhere unusual.
+
+**Diagnostics** (local build only): Plugins window → expand the plugin → tick **Playback Local diagnostics** → **Run**. It shows what OrcaSlicer lets the plugin see (API names, the printer preset's connection keys with secrets only described, live device and print events), and tests the link to the printer and the camera with the saved settings. Serial numbers are shortened, and a copy is saved in the plugin's folder.
+
+**The tab's name is permanent.** OrcaSlicer files a tab's saved settings under its name. To rename it, add the current name to `OLD_TAB_NAMES` in `src/plugin.py` first, so the settings are carried over.
 
 ## Releasing
 
 The version in the plugin header, the in-app changelog and the plugin's docstring all come from `src/changelog.json`.
 
-1. Add the new version at the top of `src/changelog.json` (and set `"version"` to it), then run `python3 build.py`.
+**Making a release**
+
+1. Add the new version at the top of `src/changelog.json`, set `"version"` to it, and run `python3 build.py`.
 2. Commit, including `dist/orca_playback.py`, and push to `main`.
+3. Create the GitHub release `v<version>`:
+   - **Automatically:** if the `RELEASE_TOKEN` secret is set, [`release-on-push.yml`](.github/workflows/release-on-push.yml) sees the version change and creates the release, with that version's changelog entry as its notes. It stops if the version already has a release, isn't higher than the latest, or `dist/orca_playback.py` isn't rebuilt. Pushes that don't change the version release nothing. To release a version that was bumped earlier without a release, run **Release on push** by hand from the Actions tab.
+   - **By hand** (no token needed): `gh release create v<version> --target main --title "v<version>" --notes ""`, or **Releases → Draft a new release** on GitHub. Without the token, the automatic workflow stops with an error on a version bump; that's harmless.
 
-[`.github/workflows/release-on-push.yml`](.github/workflows/release-on-push.yml) sees that the push changed the version and creates the GitHub release `v<version>` with that version's changelog entry as its notes. Pushes that don't change the version release nothing; commit messages are not looked at. It stops if the version already has a release, is not higher than the latest one, or `dist/orca_playback.py` is not rebuilt. To release a version that was bumped earlier without being released, run **Release on push** by hand from the Actions tab. You can also create a release by hand on GitHub with the tag `v<version>`.
+**Publishing to Orca Cloud**
 
-Publishing the release runs [`.github/workflows/publish-orcacloud.yml`](.github/workflows/publish-orcacloud.yml), which finds the commit whose `dist/orca_playback.py` has that version and uploads that file to the plugin's own Orca Cloud listing as `real_time_gcode_monitor_any.py`. Orca Cloud uses the tag as the version (it must be higher than the published one) and the release notes as that version's changelog; leave the notes empty to use the entry from `src/changelog.json`. Until the listing is connected (below), releases skip the upload.
+- Publishing a release runs [`publish-orcacloud.yml`](.github/workflows/publish-orcacloud.yml). It finds the commit whose `dist/orca_playback.py` has that version and uploads it to the plugin's Orca Cloud listing as `real_time_gcode_monitor_any.py`.
+- Orca Cloud uses the tag as the version (it must be higher than the published one) and the release notes as that version's changelog. Leave the notes empty to use the entry from `src/changelog.json`.
+- Until the listing is connected (below), releases skip the upload. Orca Cloud only accepts uploads from release runs. Earlier versions can be uploaded the same way, oldest first.
 
-A release can also be made by hand, which needs no `RELEASE_TOKEN`: `gh release create v<version> --target main --title "v<version>" --notes ""` (or **Releases → Draft a new release** on GitHub). Earlier versions are uploaded the same way, oldest first, waiting for each run to finish. Orca Cloud only accepts uploads from release runs.
+**One-time setup**
 
-One-time setup:
-
-1. **The Orca Cloud listing.** On [Orca Cloud](https://cloud.orcaslicer.com), **Plugins → Shared → +**: add `dist/orca_playback.py` (renamed `real_time_gcode_monitor_any.py`), check the name, write the description (at least 100 characters for a public plugin), set the version (the current one, or leave the first upload to a release) and the minimum OrcaSlicer version, and turn on **Public plugin** to list it in the Plugin Hub. It goes live at once; there is no review.
+1. **The Orca Cloud listing.** On [Orca Cloud](https://cloud.orcaslicer.com), **Plugins → Shared → +**. Add `dist/orca_playback.py` renamed `real_time_gcode_monitor_any.py`, check the name, write the description (at least 100 characters for a public plugin), set the version and the minimum OrcaSlicer version, and turn on **Public plugin** to list it in the Plugin Hub. It goes live at once; there's no review.
 2. **GitHub publishing.** In the listing, **Edit plugin → GitHub publishing**: enter `whipstein/real-time-gcode-monitor` and **Connect** (this gives Orca Cloud no access to the repository), then copy the **Release workflow URL**.
-3. **The repository variable.** **Settings → Secrets and variables → Actions → Variables → New repository variable**: name `ORCA_CLOUD_PUBLISH_URL`, value the Release workflow URL. The upload needs no secret: it signs in with a GitHub OIDC token.
-4. **Releases on push (optional).** For a version bump on `main` to create its release by itself, create a fine-grained personal access token for this repository with **Contents: Read and write** and save it as the Actions secret `RELEASE_TOKEN` (GitHub doesn't start the publish workflow for releases made with the built-in token). Without it, make releases by hand as above.
+3. **The repository variable.** **Settings → Secrets and variables → Actions → Variables → New repository variable**: name `ORCA_CLOUD_PUBLISH_URL`, value the Release workflow URL. The upload needs no secret; it signs in with a GitHub OIDC token.
+4. **Releases on push (optional).** Create a fine-grained personal access token for this repository with **Contents: Read and write**, and save it as the Actions secret `RELEASE_TOKEN`. (GitHub doesn't start the publish workflow for releases made with the built-in token.)
 
-The listing is this plugin's own, separate from the original Real G-code Playback's: it has its own id in OrcaSlicer, and its saved printers, learned timing and settings start empty when it is installed from Orca Cloud (they are kept with each installed copy), unless the local build is installed on the same computer: then its printers and settings are copied over the first time.
+**Settings on a new install:** the listing is this plugin's own, separate from the original Real G-code Playback's, with its own ID in OrcaSlicer. A copy installed from Orca Cloud starts with empty printers, learned timing and settings, unless the local build is on the same computer: then those are copied over the first time.
 
 ## License
 
-MIT, see [LICENSE](LICENSE). Bundles, all under the MIT License: [three.js](https://threejs.org) r147 (Copyright 2010-2022 Three.js Authors), [mp4-muxer](https://github.com/Vanilagy/mp4-muxer) 5.2.2 and [webm-muxer](https://github.com/Vanilagy/webm-muxer) 5.1.4 (Copyright 2022-2023 Vanilagy), [gifenc](https://github.com/mattdesl/gifenc) 1.0.3 (Copyright 2017 Matt DesLauriers), [h264-mp4-encoder](https://github.com/TrevorSundberg/h264-mp4-encoder) 1.0.12 (Copyright 2020 Trevor Sundberg). Also bundles [webm-wasm](https://github.com/GoogleChromeLabs/webm-wasm) 0.4.1 (Apache License 2.0, Copyright 2018 Google), which includes libvpx and libwebm (BSD-3-Clause); h264-mp4-encoder includes minih264 (public domain) and libmp4v2 (Mozilla Public License 1.1, source at https://github.com/TrevorSundberg/libmp4v2).
+MIT, see [LICENSE](LICENSE). The original [Real G-code Playback](https://github.com/Chungchiyu/real-gcode-playback) is by NickChung, also MIT.
+
+**Bundled libraries**
+
+| Library | Version | License |
+|---|---|---|
+| [three.js](https://threejs.org) | r147 | MIT, Copyright 2010-2022 Three.js Authors |
+| [mp4-muxer](https://github.com/Vanilagy/mp4-muxer) | 5.2.2 | MIT, Copyright 2022-2023 Vanilagy |
+| [webm-muxer](https://github.com/Vanilagy/webm-muxer) | 5.1.4 | MIT, Copyright 2022-2023 Vanilagy |
+| [gifenc](https://github.com/mattdesl/gifenc) | 1.0.3 | MIT, Copyright 2017 Matt DesLauriers |
+| [h264-mp4-encoder](https://github.com/TrevorSundberg/h264-mp4-encoder) | 1.0.12 | MIT, Copyright 2020 Trevor Sundberg. Includes minih264 (public domain) and libmp4v2 (Mozilla Public License 1.1, source at https://github.com/TrevorSundberg/libmp4v2) |
+| [webm-wasm](https://github.com/GoogleChromeLabs/webm-wasm) | 0.4.1 | Apache License 2.0, Copyright 2018 Google. Includes libvpx and libwebm (BSD-3-Clause) |
