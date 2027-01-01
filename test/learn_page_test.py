@@ -74,6 +74,38 @@ with sync_playwright() as p:
     rep = ev("()=>PlaybackApp.reportText()")
     assert 'learned timing: on' in rep and key in rep and '1 prints' in rep, rep[-900:]
 
+    # ---- the printer card has what was learned from the first report (build 128: it said x1 until the print had crossed a few layers),
+    # and where a print's pace settled is where the next one starts
+    pace = L['pace']
+    assert 0.4 < pace < 0.86, ('the model has the printing slower than the plan (lines at 1.2 times, and 0.6 s a layer on a print of short layers)', pace)
+    card = lambda: ev("""()=>({learn: document.getElementById('rLearn').textContent, tip: document.getElementById('rLearn').title, eff: document.getElementById('rEff').textContent,
+                              k: PlaybackApp.live.trk.k, seed: PlaybackApp.live.trk.seed, key: PlaybackApp.live.trk.paceKey, badge: document.getElementById('liveBadge').textContent})""")
+    ev("()=>PlaybackApp.liveSet(true)"); pg.wait_for_timeout(100); st(layer=2); pg.wait_for_timeout(200)
+    c = card()
+    assert c['k'] == 1 and c['seed'] == 1 and c['key'] == key, ('nothing kept of earlier prints\' pace yet: this print\'s starts at x1', c)
+    assert c['learn'] == '\u00d7%.3f' % pace and c['eff'] == '\u00d7%.3f' % pace, ('the card has the learned timing\'s pace at once', pace, c)
+    assert 'from 1 earlier print' in c['tip'] and '\u00d7%.3f for the printing' % pace in c['tip'], c['tip']
+    assert 'Standard \u00d7%.2f' % pace in c['badge'], ('the badge runs at the same', c['badge'])
+    ev("()=>{ const t = PlaybackApp.live.trk; t.paced = 900; t.slow = 0.9; t.k = 0.9; }")         # (a print followed for a quarter of an hour, that settled at x0.9)
+    st(state='finished', layer=0, total=0); pg.wait_for_timeout(300)
+    kept = saved()[-1]['timeModel'].get('pace', {})
+    assert key in kept and abs(kept[key]['k'] - 0.9) < 1e-9 and kept[key]['n'] == 1, ('where it settled is kept with the preferences', kept)
+    pid0 = kept[key]['pid']
+    ev("()=>{ PlaybackApp.live.printId = { base: 'next job', at: 1 }; PlaybackApp.live.trk.slow = 0.92; PlaybackApp._learnFlush('test'); }")   # (the printer is on its next print, and this tracker is kept once more)
+    kept = saved()[-1]['timeModel']['pace']
+    assert kept[key]['pid'] == pid0 and kept[key]['n'] == 1 and abs(kept[key]['k'] - 0.92) < 1e-9, ('still the print it was measured on, counted once', pid0, kept)
+    ev("()=>{ PlaybackApp.live.trk.slow = 0.9; PlaybackApp._learnFlush('test'); }")
+    ev("t=>PlaybackApp.loadText(t,{name:'Cyl test.gcode'})", GCODE); pg.wait_for_timeout(800)
+    st(task='80', layer=2); pg.wait_for_timeout(200)
+    c = card()
+    assert abs(c['k'] - 0.9) < 1e-9 and abs(c['seed'] - 0.9) < 1e-9, ('the next print starts there, from its first report', c)
+    assert c['learn'] == '\u00d7%.3f' % (pace * 0.9) and c['eff'] == '\u00d7%.3f' % (pace * 0.9), ('and the card has both at once', pace, c)
+    assert 'where this printer\u2019s earlier prints settled' in c['tip'], c['tip']
+    rep = ev("()=>PlaybackApp.reportText()")
+    assert 'started at x0.900' in rep, [x for x in rep.split('\n') if x.startswith('replay speed') or x.startswith('live clock')]
+    ev("()=>PlaybackApp.liveSet(false)")
+    print('printer card from the first report: learned x%.3f, then a print that settled at x0.9 makes the next start at x%.3f' % (pace, pace * 0.9))
+
     # ---- switched off: the plan's times again, in the same place; the model stays
     ev("()=>PlaybackApp.seek(PlaybackApp.job.total * 0.5)"); frac = ev("()=>PlaybackApp.time / PlaybackApp.job.total")
     pg.evaluate("()=>{ const c = document.getElementById('learnChk'); c.checked = false; c.dispatchEvent(new Event('change')); }"); pg.wait_for_timeout(200)
@@ -167,6 +199,7 @@ with sync_playwright() as p:
     pg.evaluate("()=>document.getElementById('learnReset').click()"); pg.wait_for_timeout(200)
     assert ev("()=>PlaybackApp.job.learned") is None and abs(ev("()=>PlaybackApp.job.total") - plan_total) < 1e-6, 'forgotten: the plan again'
     assert saved()[-1]['timeModel']['models'] == {}, saved()[-1]['timeModel']
+    assert not saved()[-1]['timeModel'].get('pace'), ('where prints start is forgotten too', saved()[-1]['timeModel'].get('pace'))
     on, chk, note, dis = fingers(); assert dis and 'Nothing learned' in note, (note, dis)
     print('forget: asked twice, then the plan\'s times and an empty model')
 

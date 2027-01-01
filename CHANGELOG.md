@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- The printer card's *Learned* and *Replay at* have what was learned from the first report, instead of ×1 until the print had crossed a layer or two: *Learned* is the learned timing's pace for the printing times this print's own, and this print's starts where the printer's earlier prints settled (kept for each printer, speed mode and timing, from prints followed for ten minutes or more). *Replay at* and the Live badge are multiples of the G-code's own times, also with a speed mode that has learned timing of its own (they said about ×1 there). *Error* is measured at each layer or percent change and still starts empty.
 
 ## v2.1.0 (2026-12-30)
 - The tab is now called **G-code Monitor**. Its printers and preferences come with it: the first time, it copies the settings saved under the old **Playback** name by the same plugin.

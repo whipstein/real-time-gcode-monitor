@@ -37,7 +37,8 @@ On top of that, the tab works out where in the file the printer is as closely as
 
 - Every time the layer or the percent moves on, the printer has just crossed a known place in the file at a known time.
 - The tab fits the printer's real speed through the file from the last few minutes of these crossings (a middle value, so one late report or one slow layer hardly moves it), and runs the clock at that pace.
-- It learns only while the printer prints normally: never while it heats, changes filament or is paused. It starts again for every print and every speed change.
+- It learns only while the printer prints normally: never while it heats, changes filament or is paused. Its crossings start again for every print and every speed change.
+- **Where it starts:** a print starts at the pace this printer's earlier prints settled on (for the same speed mode and timing), not at ×1, so the printer card has it from the first report. A print teaches it once it has been followed printing for ten minutes. The first few prints count in full, then each new one moves it 30 %, so a printer that changes is followed. *Don't learn from this print* takes that print's part back, and *Forget what was learned* clears it. On the kept prints this doesn't make the clock itself closer, because the layer and percent the printer reports hold it in place anyway; it makes the numbers right from the start, and the guess while the tab is away better. The problem report shows it as `started at`.
 - A report after a silence of more than six seconds (the tab was away, the link dropped) is not taken for a crossing, because the printer may have crossed that place long ago.
 - The tab also keeps the pace averaged over the last several minutes, which a short stretch hardly moves. The problem report shows it as `over minutes`.
 

@@ -893,8 +893,8 @@ html.dragging, html.dragging * { user-select: none !important; -webkit-user-sele
       <div class="k k2" title="How fast the replay clock runs, and how well it is keeping up with the printer"><span>Replay speed</span><span id="rRec" title="Recording debug data (Options)">&#9679; REC</span></div>
       <table>
         <tr title="The printer's speed mode, as a multiple of the speed the G-code's times were made for"><td>Speed mode</td><td class="v" id="rMode">&ndash;</td></tr>
-        <tr title="The correction learned from how fast the printer really moves through the file (1 = the printer runs at its mode's speed)"><td>Learned</td><td class="v" id="rLearn">&ndash;</td></tr>
-        <tr title="Speed mode times learned correction: the multiple of real time the replay is running at"><td>Replay at</td><td class="v" id="rEff">&ndash;</td></tr>
+        <tr title="How fast the printer really prints against its speed mode: the learned timing from earlier prints, times what this print shows (1 = the printer runs at its mode's speed)"><td>Learned</td><td class="v" id="rLearn">&ndash;</td></tr>
+        <tr title="Speed mode times learned: the multiple of the G-code's own times the replay is running at"><td>Replay at</td><td class="v" id="rEff">&ndash;</td></tr>
         <tr id="rErrRow"><td>Error</td><td class="v" id="rErr">&ndash;</td></tr>
         <tr id="rLineRow"><td>Line no.</td><td class="v" id="rLine">&ndash;</td></tr>
       </table>
@@ -2352,8 +2352,10 @@ window.PLAYBACK_ABOUT = {"version": "2.1.0", "entries": [{"version": "2.1.0", "d
   const LINE_SLACK_S = 4, LINE_TRUST_N = 3, LINE_STUCK_S = 40, LINE_FRESH_S = 5, LINE_PULL = 2.5;
   const LINE_END_LINES = 400, LEAD_MAD_S = 3;                                  // the closing lines of a file (Bambu's is about 130); how much the lead may scatter
   const LEAD_KEEP = 9, LEAD_MIN_S = -4, LEAD_MAX_S = 8, LEAD_LOOSE_S = 10;     // the lead of the line number over the layer and percent, measured at each of their changes
-  function liveTracker() {
-    return { k: 1, slow: 1, anchors: [], lastLo: null, winWall: 0, lastWall: 0, startWall: 0, cadence: 1.5, speed: 0, reports: 0, anchorsMade: 0, event: { seq: 0, w: 0, p: 0 },
+  /* seed: the pace to start from (paceSeed below: where this printer's earlier prints settled); x1 without one */
+  function liveTracker(seed) {
+    const k0 = seed >= TRACK_K_MIN && seed <= TRACK_K_MAX ? seed : 1;
+    return { k: k0, slow: k0, seed: k0, paced: 0, paceKey: '', anchors: [], lastLo: null, winWall: 0, lastWall: 0, startWall: 0, cadence: 1.5, speed: 0, reports: 0, anchorsMade: 0, event: { seq: 0, w: 0, p: 0 },
              line: { seen: false, n: -1, p: 0, wall: 0, changedWall: 0, anchorWall: -1e9, good: 0, bad: 0, trusted: false, used: 0, lead: 0, offs: [], consistent: true, why: '' }, tm: tmFresh() };
   }
   /* the plan time the printer is probably at when it says it is on a G-code line: halfway through the move that line makes (the
@@ -2478,7 +2480,43 @@ window.PLAYBACK_ABOUT = {"version": "2.1.0", "entries": [{"version": "2.1.0", "d
     const w = Math.max(0.1, Math.min(0.35, est.span / 200)), before = trk.k;
     trk.k = Math.max(TRACK_K_MIN, Math.min(TRACK_K_MAX, trk.k + w * (target - trk.k)));
     trk.slow += Math.min(0.1, Math.max(0, Math.min(gap, TRACK_GAP_S)) / TRACK_SLOW_S) * (trk.k - trk.slow);       // the pace over the last several minutes, which a short stretch does not move
+    trk.paced += Math.max(0, Math.min(gap, TRACK_GAP_S));                // how long the pace has been measured on this print (paceFold)
     return Math.abs(trk.k - before) > 1e-9;
+  }
+  /* ---- the pace a print starts from ----
+     The tracker's pace says how much faster or slower the printer really prints than the times the print is timed with (the learned timing, or the
+     slicer's). Over a print it settles, and on one printer, with one timing and speed mode, it settles in much the same place each time (the A1's kept
+     prints, Jan 2027: x0.94 to x0.99 on the learned timing). So a print starts from where the earlier ones settled instead of from x1, and the printer
+     card has it from the first report; what this print shows moves it from there as before. It does not make the clock itself much closer (the
+     layer and percent the printer reports hold the clock in place anyway): it makes the numbers true from the start, and the guess while the tab
+     is away. store.pace[key] = { k, n, at, pid, prev }, key: the learned timing's key (printer:timing|mode), '|plan' added without a model. */
+  const PACE_MIN_S = 600;                 // a print teaches its pace once the tracker has measured it printing for this long
+  const PACE_NEW_W = 0.3;                 // how much one more print moves the starting pace, once there are a few (the first ones count in full, then halves, thirds)
+  function paceSeed(store, key) {
+    const e = store && store.pace && key ? store.pace[key] : null;
+    return e && e.n > 0 && e.k >= TRACK_K_MIN && e.k <= TRACK_K_MAX ? e.k : 0;
+  }
+  /* what the print the tracker follows taught, folded into the starting pace of its key. A print counts once: folded again (the tab folds
+     at the print's end, when it leaves, and every so often during a long print), its last word replaces what it said before. Returns
+     whether the store changed */
+  function paceFold(store, trk, now, pid) {
+    if (!store || !trk || !trk.paceKey || !(trk.paced >= PACE_MIN_S) || !(trk.slow >= TRACK_K_MIN && trk.slow <= TRACK_K_MAX)) return false;
+    const all = store.pace && typeof store.pace === 'object' ? store.pace : (store.pace = {}), old = all[trk.paceKey];
+    const base = old && pid && old.pid === pid && old.prev ? old.prev : old && old.n > 0 ? { k: old.k, n: old.n } : { k: 1, n: 0 };
+    const w = Math.max(PACE_NEW_W, 1 / (base.n + 1));
+    all[trk.paceKey] = { k: base.k + w * (trk.slow - base.k), n: base.n + 1, at: now, pid: pid || '', prev: { k: base.k, n: base.n } };
+    return true;
+  }
+  /* "Don't learn from this print": what it taught the starting pace is taken back (as long as no other print was folded in since) */
+  function paceUndo(store, pfx, pid) {
+    let back = 0;
+    for (const key of Object.keys((store && store.pace) || {})) {
+      const e = store.pace[key];
+      if (key.indexOf(pfx + ':') !== 0 || !e || !pid || e.pid !== pid || !e.prev) continue;
+      if (e.prev.n > 0) store.pace[key] = { k: e.prev.k, n: e.prev.n, at: e.at, pid: '', prev: null }; else delete store.pace[key];
+      back++;
+    }
+    return back;
   }
   /* The clock for one frame: where the printer probably is now. `rate` is the plan seconds per second to run at (the nominal speed
      times the tracker's pace; 0 when paused). With a line number it has proved good the clock is eased onto where that puts the
@@ -2773,7 +2811,7 @@ window.PLAYBACK_ABOUT = {"version": "2.1.0", "entries": [{"version": "2.1.0", "d
       job.speedBase = 1; job.learned = null; return true;
     }
     const n = job.moves, T = tmPrep(job), th = model.theta, f = model.f > 0 ? model.f : 1, dur = new Float32Array(n), t0 = new Float64Array(n);
-    let t = 0, bt = 0;
+    let t = 0, bt = 0, pb = 0, pr = 0;                     // (pb, pr: the printing's own time, in the plan and as learned)
     for (let k = 0; k < n; k++) {
       const b = base[k]; bt += b;
       let r = 0;
@@ -2787,6 +2825,7 @@ window.PLAYBACK_ABOUT = {"version": "2.1.0", "entries": [{"version": "2.1.0", "d
         else r = T.B[g] > 0 ? b * (th[TM_CHG_A] + th[TM_CHG_B] * T.B[g]) / T.B[g] : b * th[TM_CHG_B];
         r = Math.max(r, b * 0.05);
         if (k === T.l1 && g === -1) r = Math.max(r, b * 0.05 + th[TM_L1_A]);         // (a delay at the start of layer 1 is not shortened with the move)
+        if (g === -1) { pb += b; pr += r; }
       }
       t0[k] = t; dur[k] = r; t += r;
     }
@@ -2794,7 +2833,10 @@ window.PLAYBACK_ABOUT = {"version": "2.1.0", "entries": [{"version": "2.1.0", "d
     if (!(t > 0.5 * ref) || !(t < 2.5 * ref) || !Number.isFinite(t)) return false;
     job.speedBase = f; job.total = t;
     setTimes(job, t0, dur);
-    job.learned = { key: model.key || '', f: f, n: model.n || 0, prints: model.prints || 0, baseTotal: bt / f, total: job.total, from: model.from || '' };
+    // pace: how fast the printing goes against the plan at this speed mode, as the model has it (the start and the filament changes left out: they are
+    // waits, not speed). The printer card shows it from the moment the print is timed, before the tracker has measured anything of this print
+    job.learned = { key: model.key || '', f: f, n: model.n || 0, prints: model.prints || 0, baseTotal: bt / f, total: job.total, from: model.from || '',
+                    pace: pr > 0 && pb > 0 ? pb / f / pr : 1 };
     return true;
   }
   /* the plan time that corresponds to being the same fraction of the way through the same move after the job was timed again */
@@ -2976,7 +3018,7 @@ window.PLAYBACK_ABOUT = {"version": "2.1.0", "entries": [{"version": "2.1.0", "d
   /* what the tracker knows, in words, for the badge's tooltip and the problem report */
   function trackInfo(trk) {
     const ln = trk.line;
-    return 'pace x' + trk.k.toFixed(3) + ' (over minutes x' + trk.slow.toFixed(3) + ') from ' + trk.anchors.length + ' anchors (' + trk.anchorsMade + ' made); report every ' + trk.cadence.toFixed(1) + ' s, ' +
+    return 'pace x' + trk.k.toFixed(3) + ' (over minutes x' + trk.slow.toFixed(3) + (trk.seed !== 1 ? ', started at x' + trk.seed.toFixed(3) : '') + ') from ' + trk.anchors.length + ' anchors (' + trk.anchorsMade + ' made); report every ' + trk.cadence.toFixed(1) + ' s, ' +
            trackAge(trk).toFixed(1) + ' s old on arrival; G-code line ' + (!ln.seen ? 'not reported' : ln.trusted ? 'trusted (line ' + ln.n + ', ' + ln.used + ' used, leads by ' + ln.lead.toFixed(1) + ' s)' : 'reported but not trusted' + (ln.why ? ': ' + ln.why : ''));
   }
 
@@ -3355,7 +3397,7 @@ window.PLAYBACK_ABOUT = {"version": "2.1.0", "entries": [{"version": "2.1.0", "d
   const api = { TM_CATS, TM_NAMES, TM_D, TM_D_OLD, TM_FIXED, TM_L1_A, TM_L1_B, tmUpgrade, tmUpgradeStore, TM_MIN_N, tmPrep, tmPos, tmSpan, tmSpanPlan, tmPrior, tmLevel, tmFactor, tmKey, tmStore, tmEntry, tmSolve, tmTheta, tmModelFor, tmTransfer, TM_LEVEL_F, tmFold, applyLearned, keepPlace, tmFresh, tmDiag, tmChangeCandidates, tmWhichChange, tmPickChange,
                 CHANGE_PHASES, changeAt, parseGcode, planJob, computeBeads, applyTiming, moveAt, stateIn, FEATURES, featureId, parseDuration,
                 FL_EXTRUDE, FL_TRAVEL, FL_EONLY, FL_DWELL, FL_ARC, FL_STOP, FL_SKIP, FLAG_INFO, flagLabel,
-                SUPPORT_FEATURES, featureSegments, layerCount, layerWindow, percentWindow, printEnd, setupEnd, liveWindow, liveAdvance, liveNotices, errorWords, liveSpeed, liveTracker, liveObserve, liveRebase, liveClock, liveCoast, lineTime, trackInfo, clockAt, replayError, liveErrors, fnvHash, jobFingerprint, liveAlarm, REC_FIELDS, recReports, replayRecording, learnFromRecording, bedSlides, CAM_VIEW, CAM_REF_Y, camViewCfg, camViewApplies, camViewPose, camViewFov, shellSegments, frameSegments, SHELL_FEATURES, shellBounds, shellClusters, targetAlternatives, featureStats, meshCorners, navMode, dragMap, wheelZoomFactor, DRAG_DEFAULTS };
+                SUPPORT_FEATURES, featureSegments, layerCount, layerWindow, percentWindow, printEnd, setupEnd, liveWindow, liveAdvance, liveNotices, errorWords, liveSpeed, liveTracker, liveObserve, liveRebase, paceSeed, paceFold, paceUndo, PACE_MIN_S, liveClock, liveCoast, lineTime, trackInfo, clockAt, replayError, liveErrors, fnvHash, jobFingerprint, liveAlarm, REC_FIELDS, recReports, replayRecording, learnFromRecording, bedSlides, CAM_VIEW, CAM_REF_Y, camViewCfg, camViewApplies, camViewPose, camViewFov, shellSegments, frameSegments, SHELL_FEATURES, shellBounds, shellClusters, targetAlternatives, featureStats, meshCorners, navMode, dragMap, wheelZoomFactor, DRAG_DEFAULTS };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.PlaybackCore = api;
 })(typeof self !== 'undefined' ? self : this);
@@ -4876,6 +4918,7 @@ window.PLAYBACK_ABOUT = {"version": "2.1.0", "entries": [{"version": "2.1.0", "d
     if (!learnSure) { learnSure = setTimeout(() => { learnSure = 0; $('learnReset').textContent = 'Forget what was learned'; }, 4000); $('learnReset').textContent = 'Click again to forget'; return; }
     clearTimeout(learnSure); learnSure = 0; $('learnReset').textContent = 'Forget what was learned';
     const st = timeStore(); for (const k of Object.keys(st.models)) if (ownKey(k)) delete st.models[k];
+    if (st.pace) for (const k of Object.keys(st.pace)) if (ownKey(k)) delete st.pace[k];
     savePrefs(); retimeJob(); renderLearn(); toast('Learned timing forgotten for ' + printerName());
   };
   $('pauseLeaveChk').onchange = () => { prefs.pauseOnLeave = $('pauseLeaveChk').checked; savePrefs(); };
@@ -5594,6 +5637,12 @@ window.PLAYBACK_ABOUT = {"version": "2.1.0", "entries": [{"version": "2.1.0", "d
   /* The clock's rate while the printer prints: the printer's own speed (its speed mode, as a percentage of the Standard speed the
      G-code's times are for), corrected by what everything it reports says about how fast it really goes (the tracker in core.js). */
   function liveRateNow() { return live.rate * live.trk.k; }
+  /* What the printer card shows of it, as multiples of the G-code's own times (the slicer's, at Standard speed): the speed mode; what the learned
+     timing says of the printing itself at that mode (from the earlier prints: there from the moment the print is timed); and the replay's
+     rate, which is both of those times this print's pace (live.trk.k). Without learned timing the second is 1 and these are what they always were. */
+  const learnedPace = () => (job && job.learned && job.learned.pace > 0 ? job.learned.pace : 1);
+  const modeMult = () => live.rate * (job && job.speedBase > 0 ? job.speedBase : 1);
+  const replayMult = () => modeMult() * learnedPace() * live.trk.k;
   /* What the replay-speed card shows besides the tracker's own numbers: the replay's speed multiplier over the last ten minutes, and how far the replay
      was from the printer each time the layer or percent moved on (the printer was at a known place then; the clock's history says where the replay was). */
   const MON_KEEP_S = 600;
@@ -5622,7 +5671,7 @@ window.PLAYBACK_ABOUT = {"version": "2.1.0", "entries": [{"version": "2.1.0", "d
       }
     }
     if (st.state === 'running' && live.rate > 0) {
-      live.mult.push({ w: wall, v: live.rate * live.trk.k, nom: live.rate });
+      live.mult.push({ w: wall, v: replayMult(), nom: modeMult() });
       let drop = 0; while (drop < live.mult.length - 1 && live.mult[drop].w < wall - MON_KEEP_S) drop++;
       if (drop) live.mult.splice(0, drop);
     }
@@ -5738,6 +5787,7 @@ window.PLAYBACK_ABOUT = {"version": "2.1.0", "entries": [{"version": "2.1.0", "d
       // learn from the report, once: where the printer is, how fast it really goes, whether its line number can be trusted. Only stretches in
       // which it printed normally teach anything, and another file starts from nothing (another speed mode is dealt with by the tracker)
       if (live.trkJob !== job) { live.trkJob = job; liveTrackerReset(); }
+      if (!live.trk.reports) paceStart();
       const st = live.st, steady = st.state === 'running' && [-1, 0, 255].includes(st.stage) && live.matches;
       C.liveObserve(live.trk, job, st, live.win, live.at / 1000, C.liveSpeed(st, job), steady);
       observed = true;
@@ -5763,7 +5813,7 @@ window.PLAYBACK_ABOUT = {"version": "2.1.0", "entries": [{"version": "2.1.0", "d
     let text = 'Live' + (word ? ' · ' + word : ''), cls = '';
     if (live.link === 'resting') text += ' \u00b7 not connected, looked at every ' + restEvery();
     if (dbg.on) text += ' · REC';
-    if (st.state === 'running' && st.speed_pct > 0 && live.rate > 0) text += ' \u00b7 ' + (st.speed_name || 'speed') + ' \u00d7' + liveRateNow().toFixed(2);
+    if (st.state === 'running' && st.speed_pct > 0 && live.rate > 0) text += ' \u00b7 ' + (st.speed_name || 'speed') + ' \u00d7' + replayMult().toFixed(2);      // (as the card's Replay at)
     if (live.alarm) { text += ' \u00b7 ERROR' + (live.alarm.brief ? ': ' + live.alarm.brief : live.alarm.codes[0] ? ' ' + live.alarm.codes[0] : ''); cls = 'bad'; }
     if (live.blank && (live.blank.looking || live.blank.loading || live.searching)) {
       cls = live.alarm ? 'bad' : '';
@@ -5806,11 +5856,14 @@ window.PLAYBACK_ABOUT = {"version": "2.1.0", "entries": [{"version": "2.1.0", "d
     const setv = (id, text, tip, cls) => { const e = $(id); e.textContent = text; e.title = tip || ''; e.classList.toggle('heat', cls === 'heat'); e.classList.toggle('warn', cls === 'warn'); };
     setv('rMode', has ? '\u00d7' + (st.speed_pct / 100).toFixed(2) + ' ' + (st.speed_name || '') : 'not reported',
          has ? 'The printer\u2019s speed mode' + (st.speed_name ? ' (' + st.speed_name + ')' : '') + ': ' + st.speed_pct + '% of the speed the G-code\u2019s times were made for' : 'The printer does not report its speed mode, so the replay starts from \u00d71');
-    const learned = trk.anchors.length >= 2;
-    setv('rLearn', '\u00d7' + k.toFixed(3), (learned ? 'Learned from ' + trk.anchors.length + ' places the printer was seen crossing (' + trk.anchorsMade + ' so far)' : 'Nothing learned yet: needs a few layer or percent changes while the printer prints normally') +
-         '\nThe printer really moves \u00d7' + k.toFixed(3) + ' as fast as its speed mode says. \u00d71 means the mode\u2019s speed is right.', Math.abs(k - 1) > 0.02 ? 'heat' : '');
-    setv('rEff', run ? '\u00d7' + liveRateNow().toFixed(3) : st.state === 'paused' ? 'paused' : '\u2013',
-         'The multiple of real time the replay clock runs at: the speed mode times what was learned' + (run ? ' (\u00d7' + live.rate.toFixed(2) + ' \u00d7 ' + k.toFixed(3) + ')' : ''));
+    const learned = trk.anchors.length >= 2, lp = learnedPace(), tot = lp * k, L = job && job.learned, x3 = (v) => '\u00d7' + v.toFixed(3);
+    setv('rLearn', x3(tot), 'The printer really prints ' + x3(tot) + ' as fast as its speed mode says (\u00d71: the mode\u2019s speed is right):' +
+         '\n\u2022 ' + (L ? 'learned timing, from ' + L.prints + ' earlier print' + (L.prints === 1 ? '' : 's') + ': ' + x3(lp) + ' for the printing (the start and filament changes are timed apart)' : 'no learned timing for this print: the slicer\u2019s times') +
+         '\n\u2022 this print: ' + x3(k) + (learned ? ', from ' + trk.anchors.length + ' places the printer was seen crossing (' + trk.anchorsMade + ' so far)'
+                                           : trk.seed !== 1 ? ', where this printer\u2019s earlier prints settled, until this one has crossed a few layers or percents'
+                                           : ', nothing measured yet: needs a few layer or percent changes while the printer prints normally'), Math.abs(tot - 1) > 0.02 ? 'heat' : '');
+    setv('rEff', run ? x3(replayMult()) : st.state === 'paused' ? 'paused' : '\u2013',
+         'The multiple of the G-code\u2019s own times the replay runs at: the speed mode times the learned pace' + (run ? ' (\u00d7' + modeMult().toFixed(2) + ' \u00d7 ' + tot.toFixed(3) + ')' : ''));
     const er = C.liveErrors(live.errs, 10);
     const sg = (v) => (v > 0 ? '+' : v < 0 ? '\u2212' : '') + Math.abs(v).toFixed(1);
     setv('rErr', er ? sg(er.last) + ' s \u00b7 rms ' + er.rms.toFixed(1) : '\u2013',
@@ -5825,7 +5878,7 @@ window.PLAYBACK_ABOUT = {"version": "2.1.0", "entries": [{"version": "2.1.0", "d
     const h = live.mult, now = live.at / 1000;
     let pts = '', base = SPARK_H / 2;
     if (h.length >= 2) {
-      const span = Math.max(60, Math.min(MON_KEEP_S, now - h[0].w)), nom = live.rate || h[h.length - 1].nom;
+      const span = Math.max(60, Math.min(MON_KEEP_S, now - h[0].w)), nom = modeMult() || h[h.length - 1].nom;
       let lo = nom, hi = nom;
       for (const q of h) { if (q.v < lo) lo = q.v; if (q.v > hi) hi = q.v; if (q.nom < lo) lo = q.nom; if (q.nom > hi) hi = q.nom; }
       const mid = (lo + hi) / 2, half = Math.max((hi - lo) / 2, 0.06 * mid);          // never zoomed in further than \u00b16%: noise would look like drift
@@ -6140,8 +6193,8 @@ window.PLAYBACK_ABOUT = {"version": "2.1.0", "entries": [{"version": "2.1.0", "d
       const st = live.st, k = live.trk.k, er = C.liveErrors(live.errs, 10), sg = (v) => (v > 0 ? '+' : '') + v.toFixed(1), h = live.mult;
       let mm = '';
       if (h.length) { let lo = Infinity, hi = -Infinity; for (const q of h) { lo = Math.min(lo, q.v); hi = Math.max(hi, q.v); } mm = '; multiplier over the last ' + Math.max(1, Math.round((live.at / 1000 - h[0].w) / 60)) + ' min: x' + lo.toFixed(3) + '..x' + hi.toFixed(3) + ' in ' + h.length + ' reports'; }
-      L.push('replay speed: ' + (st.speed_pct > 0 ? 'mode x' + (st.speed_pct / 100).toFixed(2) + (st.speed_name ? ' (' + st.speed_name + ')' : '') : 'mode not reported') + ', learned x' + k.toFixed(3) + ', ' +
-             (st.state === 'running' && live.rate > 0 ? 'running at x' + liveRateNow().toFixed(3) : 'not running') + mm +
+      L.push('replay speed: ' + (st.speed_pct > 0 ? 'mode x' + (st.speed_pct / 100).toFixed(2) + (st.speed_name ? ' (' + st.speed_name + ')' : '') : 'mode not reported') + ', learned x' + (learnedPace() * k).toFixed(3) + (job && job.learned || live.trk.seed !== 1 ? ' (learned timing x' + learnedPace().toFixed(3) + ', this print x' + k.toFixed(3) + ', started at x' + live.trk.seed.toFixed(3) + ')' : '') + ', ' +
+             (st.state === 'running' && live.rate > 0 ? 'running at x' + replayMult().toFixed(3) : 'not running') + mm +
              (er ? '; distance from the printer at the last ' + er.n + ' layer/percent changes (s; - behind, + ahead): ' + live.errs.slice(-10).map((q) => sg(q.err)).join(', ') + '; rms ' + er.rms.toFixed(1) : '; no layer or percent change measured yet'));
     }
     L.push(job ? 'print on screen: ' + ($('fileName').textContent || '?') + ', ' + job.layers.length + ' layers, bed ' + (job.bed.x1 - job.bed.x0) + ' x ' + (job.bed.y1 - job.bed.y0) +
@@ -6775,12 +6828,41 @@ window.PLAYBACK_ABOUT = {"version": "2.1.0", "entries": [{"version": "2.1.0", "d
     const base = printerId() + ':' + (j.aligned ? 'a' : 'p'), on = st && st.speed_pct > 0, lvl = on ? C.tmLevel(st) : 2;
     return C.tmModelFor(timeStore(), base, lvl, on ? C.tmFactor(st) : 1);
   }
+  /* ---- the pace a print starts from (core.js, paceSeed): where this printer's earlier prints settled, against the times the print is timed with. Its key is
+     the learned timing's (printer:timing|mode), or the slicer's or planner's own times at that mode ('|plan') */
+  function paceKey(j, st) {
+    if (!j || !j.baseDur || prefs.learn === false) return '';
+    if (j.learned && j.learned.key) return j.learned.key;
+    return printerId() + ':' + (j.aligned ? 'a' : 'p') + '|' + (st && st.speed_pct > 0 ? C.tmLevel(st) : 2) + '|plan';
+  }
+  /* a tracker that has not heard from the printer yet: it starts from there */
+  function paceStart() {
+    const trk = live.trk; if (!trk || trk.reports) return;
+    const key = paceKey(job, live.st), seed = C.paceSeed(timeStore(), key);
+    trk.paceKey = key; trk.paced = 0;
+    if (seed) { trk.k = trk.slow = trk.seed = seed; }
+  }
+  /* what the print followed has shown of its pace goes to its key (at its end, when the tab leaves, every so often: core.js paceFold counts a print once) */
+  function paceKeep() {
+    const pfx = live.pfx || printerId();
+    const trk = live.trk, pid = (trk && trk.pacePid) || printKey();      // (the print it was first kept for: at a print's end the next one may already be the printer's)
+    if (!trk || !pid || prefs.learn === false || learnSkipped(pfx) || (live.misfit && live.misfit.stamp === loadedStamp)) return false;
+    if (!C.paceFold(timeStore(), trk, Date.now(), pid)) return false;
+    trk.pacePid = pid; return true;
+  }
+  /* the print is timed another way now (another speed mode, learned timing on or off): the pace measured so far belongs to the old way */
+  function paceRekey() {
+    const trk = live.trk, key = paceKey(job, live.st);
+    if (!trk || !trk.reports || key === trk.paceKey) return;
+    if (paceKeep()) savePrefs();
+    trk.paceKey = key; trk.paced = 0;
+  }
   /* time the job on screen again (another model, another speed mode, the option switched), staying at the same place in the print */
   function retimeJob() {
     if (!job || !job.baseDur) return;
     const m = learnedFor(job, live.on ? live.st : null);
     simT = C.keepPlace(job, simT, () => { if (!C.applyLearned(job, m)) C.applyLearned(job, null); });
-    if (live.on) C.liveRebase(live.trk);
+    if (live.on) { C.liveRebase(live.trk); paceRekey(); }
     if (prefs.color === 'layertime') { computeColors(); if (R.main.userData.thin) R.main.geometry.attributes.color.needsUpdate = true; else R.main.geometry.setColors(R.col); }
     describeTiming(); updateScene(true); updateHud();
   }
@@ -6792,8 +6874,8 @@ window.PLAYBACK_ABOUT = {"version": "2.1.0", "entries": [{"version": "2.1.0", "d
   }
   /* what the tracker has collected goes into the model: when the print ends, when the tab leaves, in between for a long print */
   function learnFlush(why) {
-    const tm = live.trk && live.trk.tm;
-    if (!tm || (!tm.rows.length && !tm.eps.length)) return;
+    const paced = paceKeep(), tm = live.trk && live.trk.tm;
+    if (!tm || (!tm.rows.length && !tm.eps.length)) { if (paced) savePrefs(true); return; }
     const pfx = live.pfx || printerId();                // (the printer these were seen on, even when another has just been picked)
     const rows = tm.rows.splice(0).concat(tm.eps.splice(0)).map((r) => (r && r.key && r.key.indexOf(':') < 0 ? Object.assign({}, r, { key: pfx + ':' + r.key }) : r));
     live.flushAt = performance.now();
@@ -6852,9 +6934,10 @@ window.PLAYBACK_ABOUT = {"version": "2.1.0", "entries": [{"version": "2.1.0", "d
       }
       delete store.undo[pfx];
     }
+    const paceBack = C.paceUndo(store, pfx, pid);
     send({ cmd: 'learn_ignore', printer: pfx });
     logMsg('Learned timing: not learning from this print (' + printerName() + '); ' + back + ' model entr' + (back === 1 ? 'y' : 'ies') + ' put back as they were before it, '
-           + dropped + ' stretches dropped' + (stuck ? '; ' + stuck + ' entr' + (stuck === 1 ? 'y' : 'ies') + ' learned another print since, left as they are' : ''));
+           + dropped + ' stretches dropped' + (paceBack ? '; its pace taken back from where prints start' : '') + (stuck ? '; ' + stuck + ' entr' + (stuck === 1 ? 'y' : 'ies') + ' learned another print since, left as they are' : ''));
     savePrefs(true); retimeJob(); renderLearn(); renderLearnSkip(); liveLearningSay();
     toast('Not learning from this print' + (back ? ': what it taught so far is taken back.' : '.') + ' Its recording is not learned from either.');
   }

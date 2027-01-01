@@ -173,8 +173,8 @@ Scrubbing, stepping or pressing play leaves Live.
     | Reading | Means |
     |---|---|
     | Speed mode | The printer's mode as a multiple of the G-code's speed (×1.24 for Sport) |
-    | Learned | The correction worked out from the printer's real pace (×1.000: the mode is right; highlighted past 2 %) |
-    | Replay at | The clock's multiple of real time: mode × learned |
+    | Learned | How fast the printer really prints against its mode: the learned timing from earlier prints, times this print's pace (×1.000: the mode is right; highlighted past 2 %). It has a value from the first report; the tooltip splits it in two |
+    | Replay at | The replay's multiple of the G-code's own times: mode × learned |
     | Error | How far the replay was from the printer at the last layer or percent change, and the RMS of the last ten (minus: behind; plus: ahead and waiting; orange above 5 s) |
     | Line no. | Whether the printer reports its G-code line, whether the tab trusts it, and how far ahead it runs |
     | Trace | The replay's multiple over the last ten minutes; dashed: the speed mode's own |
@@ -206,6 +206,7 @@ Options → *Learn the printer's real timing* (on by default). With Live on, the
 - **What it learns:** for each speed mode (and separately for slicer-synced and motion-planner timing), how long each kind of line takes against the plan (walls, infill, surfaces, supports, purge tower, travel, waits, other), what a layer change costs, how long the printer takes to start (heating, leveling, purging) and the first layer, and how long a filament change takes.
 - **When it's used:** once a model has seen about 40 stretches. It never changes a print's total to under half or over two and a half times the plan. A speed mode without a model of its own uses the Standard one. The badge then reads *Learned from your printer*, and its tooltip gives the plan's own estimate.
 - **It keeps up with the printer:** older prints weigh a little less each time, so it follows the printer as it wears or is retuned.
+- **Where a print's pace starts:** at the pace the earlier prints settled on, so the printer card's *Learned* and *Replay at* are right from the first report ([details](docs/live.md#how-the-clock-follows-the-printer)).
 - **When it's saved:** what it learned is folded in when a print ends, when you leave the tab, and now and then during a long print. The models are kept with the plugin's settings.
 - **Your control:** **Forget what was learned** clears it; unticking the option times prints with the plan again. Nothing leaves your computer. The Problem report's *learned timing* section shows each model.
 - **The last 6 prints** of each printer are kept after they are learned from (compressed), to check timing changes against real prints (`tools/replay_kept.js`).

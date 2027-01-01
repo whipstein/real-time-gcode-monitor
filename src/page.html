@@ -471,8 +471,8 @@ html.dragging, html.dragging * { user-select: none !important; -webkit-user-sele
       <div class="k k2" title="How fast the replay clock runs, and how well it is keeping up with the printer"><span>Replay speed</span><span id="rRec" title="Recording debug data (Options)">&#9679; REC</span></div>
       <table>
         <tr title="The printer's speed mode, as a multiple of the speed the G-code's times were made for"><td>Speed mode</td><td class="v" id="rMode">&ndash;</td></tr>
-        <tr title="The correction learned from how fast the printer really moves through the file (1 = the printer runs at its mode's speed)"><td>Learned</td><td class="v" id="rLearn">&ndash;</td></tr>
-        <tr title="Speed mode times learned correction: the multiple of real time the replay is running at"><td>Replay at</td><td class="v" id="rEff">&ndash;</td></tr>
+        <tr title="How fast the printer really prints against its speed mode: the learned timing from earlier prints, times what this print shows (1 = the printer runs at its mode's speed)"><td>Learned</td><td class="v" id="rLearn">&ndash;</td></tr>
+        <tr title="Speed mode times learned: the multiple of the G-code's own times the replay is running at"><td>Replay at</td><td class="v" id="rEff">&ndash;</td></tr>
         <tr id="rErrRow"><td>Error</td><td class="v" id="rErr">&ndash;</td></tr>
         <tr id="rLineRow"><td>Line no.</td><td class="v" id="rLine">&ndash;</td></tr>
       </table>
