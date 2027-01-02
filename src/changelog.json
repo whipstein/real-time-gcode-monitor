@@ -1,6 +1,14 @@
 {
-  "version": "2.1.0",
+  "version": "2.1.1",
   "entries": [
+    {
+      "version": "2.1.1",
+      "date": "2027-01-02",
+      "changes": [
+        "Printer card: Learned and Replay at show what your earlier prints taught from the first report, instead of ×1 until the print has crossed a layer or two. Each print starts at the pace the printer's earlier prints settled on",
+        "Replay at and the Live badge are now multiples of the G-code's own times, also in a speed mode that has learned timing of its own"
+      ]
+    },
     {
       "version": "2.1.0",
       "date": "2026-12-30",
