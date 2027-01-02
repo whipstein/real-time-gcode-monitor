@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+
+## v2.1.2 (2027-01-02)
 - Updating the plugin from Orca Cloud no longer loses the print it was following: the G-code sent to each printer, the recordings, the kept prints and exports are kept in OrcaSlicer's storage folder for the plugin, which an update leaves alone (an update deletes the plugin's own folder, where they were). The first run moves what is already beside the plugin there. The update to this version still deletes what the version before it kept beside itself; from this version on, updates keep it.
 
 ## v2.1.1 (2027-01-02)

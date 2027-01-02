@@ -1,6 +1,13 @@
 {
-  "version": "2.1.1",
+  "version": "2.1.2",
   "entries": [
+    {
+      "version": "2.1.2",
+      "date": "2027-01-02",
+      "changes": [
+        "Updating the plugin no longer loses the print it was following: the G-code sent to each printer, the recordings and the kept prints are kept in OrcaSlicer's storage folder for the plugin, which an update leaves alone. (This update itself still clears what the last version kept; later ones keep it)"
+      ]
+    },
     {
       "version": "2.1.1",
       "date": "2027-01-02",
