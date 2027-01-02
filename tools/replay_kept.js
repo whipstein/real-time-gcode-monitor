@@ -23,7 +23,8 @@ const os = require('os');
 
 const arg = (name, dflt) => { const i = process.argv.indexOf(name); return i > 0 && process.argv[i + 1] ? process.argv[i + 1] : dflt; };
 const ORCA = path.join(os.homedir(), 'Library', 'Application Support', 'OrcaSlicer', 'orca_plugins');
-const keptDir = arg('--kept', path.join(ORCA, 'orca_playback_local.py', '.recordings_kept'));
+// (since build 130 in OrcaSlicer's storage folder for the plugin, plugin_data/orca_playback_local; before, beside the plugin)
+const keptDir = arg('--kept', [path.join(ORCA, 'plugin_data', 'orca_playback_local', '.recordings_kept'), path.join(ORCA, 'orca_playback_local.py', '.recordings_kept')].find((d) => fs.existsSync(d)) || path.join(ORCA, 'plugin_data', 'orca_playback_local', '.recordings_kept'));
 const configFile = arg('--config', path.join(ORCA, 'config.json'));
 const C = require(path.resolve(arg('--core', path.join(__dirname, '..', 'src', 'core.js'))));
 const usePlan = process.argv.includes('--plan'), showN = +arg('--crossings', 0);

@@ -81,8 +81,16 @@ from array import array
 import orca
 
 PLUGIN_DIR = os.path.dirname(os.path.abspath(__file__))
+# What the plugin keeps between runs (the G-code sent to each printer, the recordings, the kept prints, exports, the windows' claims on
+# the printers) lives in DATA_DIR: OrcaSlicer's storage folder for the plugin (orca.host.plugin.storage(), orca_plugins/plugin_data/...),
+# which an update leaves alone. An update from Orca Cloud deletes the plugin's own folder and installs the new version afresh, and
+# everything kept beside the plugin went with it: the print being followed, the recordings (build 130, Matt: "When updating the plugin
+# mid-print, it loses all the settings and the print it was following. That didn't happen with my local copy": deploy_local.py only
+# swaps the file). Until OrcaSlicer says where that folder is (use_storage, when the plugin loads) it is the plugin's own folder.
+DATA_DIR = PLUGIN_DIR
+DATA_NAMES = (".captures", ".recordings", ".recordings_kept", ".feeds", "exports")      # what moves to DATA_DIR
 # dot-prefixed so OrcaSlicer's plugin scanner never treats it as a plugin folder
-CAPTURE_DIR = os.path.join(PLUGIN_DIR, ".captures")
+CAPTURE_DIR = os.path.join(DATA_DIR, ".captures")
 CAPTURE_FILE = os.path.join(CAPTURE_DIR, "latest.gcode")
 CAPTURE_META = os.path.join(CAPTURE_DIR, "latest.json")
 CHUNK_CHARS = 384 * 1024            # per message; each is one RunScript call into the page
@@ -102,7 +110,7 @@ CARRIED_KEY = "carried_from"       # in the tab's config: the old name its setti
 LOCAL_BUILD_KEY, LOCAL_BUILD_TABS = "orca_playback_local", ("G-code Monitor Local", "Playback Local")
 CAPTURE_NAME = "Playback" + VARIANT + " capture"
 # videos and pictures from the Export dialog, when the page can't open the system's Save dialog
-EXPORT_DIR = os.path.join(PLUGIN_DIR, "exports")
+EXPORT_DIR = os.path.join(DATA_DIR, "exports")
 EXPORT_EXTS = {".mp4", ".webm", ".gif", ".png", ".jpg", ".jpeg", ".webp", ".gz", ".json", ".jsonl"}      # the last three: the Live debug recording
 EXPORT_MAX = 4 * 1024 * 1024 * 1024
 DEBUG_PREFIX, DEBUG_EXTS = "rgp-debug-", {".gz", ".json", ".jsonl"}       # the Live debug recording: the one thing that may be saved in a folder of the user's choosing
@@ -2650,7 +2658,7 @@ class LiveFeed(threading.Thread):
 # looked for among the saved slices while the print runs (the same choice the tab makes for Live). The next time the tab is open, it
 # replays each finished recording through the same tracker it uses live, in the background, and adds what it shows to that printer's
 # learned timing. Switched off with the "Learn from prints the tab does not show" option (or the learning option itself).
-REC_DIR = os.path.join(PLUGIN_DIR, ".recordings")
+REC_DIR = os.path.join(DATA_DIR, ".recordings")
 REC_FIELDS = ("t", "state", "layer", "total", "percent", "remaining_min", "stage", "line", "speed_level", "speed_pct", "fg")
 REC_KEEP = 40                        # finished recordings kept waiting for the tab, all printers (the oldest go first)
 REC_MAX_BYTES = 40_000_000           # one recording stops growing here (about 500 hours of reports)
@@ -2661,7 +2669,7 @@ REC_MIN_ROWS = 30                    # fewer reports than this (the tab not coun
 REC_LOG = os.path.join(REC_DIR, "log.json")
 # the last few prints of each printer, kept after they were learned from: the recording and the G-code (compressed), so that a change to the
 # timing can be checked against real prints (tools/replay_kept.js) rather than one. Not used by the plugin itself.
-REC_KEPT_DIR = os.path.join(PLUGIN_DIR, ".recordings_kept")
+REC_KEPT_DIR = os.path.join(DATA_DIR, ".recordings_kept")
 REC_KEPT_N = 6
 BG_FIRST_S = 8.0                     # after OrcaSlicer starts, before the printers' feeds start
 BG_EVERY_S = 60.0                    # how often the recorders are checked against the settings (and a feed that gave up is tried again)
@@ -2676,7 +2684,7 @@ _REC_ENDS = ("finished", "failed", "idle")
 # follows live is that copy's (the other copies' recorders let go of it, and it records the print from its Live feed); one that no window
 # follows is recorded by one copy only. An open recording names the copy writing it (`holder`): one that lets go of it says so, and the
 # copy that takes the printer over carries on in the same file, so a print handed over is still one recording.
-FEED_DIR = os.path.join(PLUGIN_DIR, ".feeds")
+FEED_DIR = os.path.join(DATA_DIR, ".feeds")
 FEED_CHECK_S = 3.0                   # how often the other copies' files are looked at (a window that begins to follow a printer has it this soon)
 FEED_RENEW_S = 15.0                  # how often a copy says again that it still holds a printer
 FEED_STALE_S = 45.0                  # a claim not renewed for this long is of a copy that has gone (OrcaSlicer quit, or the plugin was reloaded)
@@ -2688,8 +2696,9 @@ def feed_key(cfg):
     return re.sub(r"[^0-9A-Za-z]", "", str(cfg.get("serial") or ""))[:32] or re.sub(r"[^0-9A-Za-z]", "", str(cfg.get("id") or ""))[:12] or "x"
 
 
-def feed_claim(key, kind, folder=FEED_DIR, me=None, now=None):
+def feed_claim(key, kind, folder=None, me=None, now=None):
     """Say (again) that this copy holds the printer: kind "live" (a window here follows it) or "rec" (recorded here from a feed of its own)."""
+    folder = folder or FEED_DIR
     me = me or INSTANCE
     try:
         os.makedirs(folder, exist_ok=True)
@@ -2698,15 +2707,17 @@ def feed_claim(key, kind, folder=FEED_DIR, me=None, now=None):
         pass
 
 
-def feed_unclaim(key, folder=FEED_DIR, me=None):
+def feed_unclaim(key, folder=None, me=None):
+    folder = folder or FEED_DIR
     try:
         os.remove(os.path.join(folder, f"{key}@{me or INSTANCE}.json"))
     except OSError:
         pass
 
 
-def feed_others(key, folder=FEED_DIR, me=None, now=None):
+def feed_others(key, folder=None, me=None, now=None):
     """The other copies' claims on the printer that are still renewed: [{kind, me, at}]. Long-dead ones are tidied away."""
+    folder = folder or FEED_DIR
     me, now = me or INSTANCE, time.time() if now is None else now
     out = []
     try:
@@ -2733,8 +2744,9 @@ def feed_others(key, folder=FEED_DIR, me=None, now=None):
     return out
 
 
-def feed_wake(key, folder=FEED_DIR):
+def feed_wake(key, folder=None):
     """A print was sent to the printer from this OrcaSlicer: the other windows' feeds to it connect now (see LiveFeed.wake)."""
+    folder = folder or FEED_DIR
     try:
         os.makedirs(folder, exist_ok=True)
         with open(os.path.join(folder, key + ".wake"), "w", encoding="utf-8") as handle:
@@ -2743,8 +2755,9 @@ def feed_wake(key, folder=FEED_DIR):
         pass
 
 
-def feed_woken(key, folder=FEED_DIR):
+def feed_woken(key, folder=None):
     """When a print was last sent to the printer from any OrcaSlicer window (0 when never)."""
+    folder = folder or FEED_DIR
     try:
         return os.path.getmtime(os.path.join(folder, key + ".wake"))
     except OSError:
@@ -2849,8 +2862,9 @@ def rec_log_read():
         return []
 
 
-def list_recordings(folder=REC_DIR):
+def list_recordings(folder=None):
     """Every recording on disk, oldest first: its facts plus its folder and file paths."""
+    folder = folder or REC_DIR
     out = []
     try:
         printers = sorted(os.listdir(folder))
@@ -2885,9 +2899,10 @@ def rec_remove(meta):
             pass
 
 
-def rec_keep(meta, folder=REC_KEPT_DIR, keep=REC_KEPT_N):
+def rec_keep(meta, folder=None, keep=REC_KEPT_N):
     """Keep a finished print's recording and its G-code (gzipped) in folder/<printer>/, the newest `keep` of each printer. False when its
     G-code is not saved (nothing is kept then: the reports alone cannot be replayed)."""
+    folder = folder or REC_KEPT_DIR
     cid = _clean_cid(meta.get("cid") or "")
     cap = next((m for m in list_captures() if _clean_cid(m.get("id")) == cid), None) if cid else None
     src, rec = (cap or {}).get("path") or "", meta.get("path") or ""
@@ -2922,8 +2937,9 @@ def rec_keep(meta, folder=REC_KEPT_DIR, keep=REC_KEPT_N):
     return True
 
 
-def rec_kept(folder=REC_KEPT_DIR):
+def rec_kept(folder=None):
     """How many prints are kept for each printer: {printer: n}."""
+    folder = folder or REC_KEPT_DIR
     out = {}
     try:
         for pid in sorted(os.listdir(folder)):
@@ -2935,7 +2951,8 @@ def rec_kept(folder=REC_KEPT_DIR):
     return out
 
 
-def prune_recordings(folder=REC_DIR, keep=REC_KEEP):
+def prune_recordings(folder=None, keep=REC_KEEP):
+    folder = folder or REC_DIR
     done = [m for m in list_recordings(folder) if m.get("end")]
     for meta in done[:max(0, len(done) - keep)]:
         rec_remove(meta)
@@ -2946,7 +2963,8 @@ class Recorder:
     """One printer's recordings. Reports come from its own feed (a LiveFeed), or from the tab's when the tab follows this printer live
     (then its own feed is stopped: one connection to the printer). Each print is a file of rows (rec_row) and a file of facts."""
 
-    def __init__(self, cfg, folder=REC_DIR, matcher=match_recording, clock=time.time, feeds=FEED_DIR, me=None):
+    def __init__(self, cfg, folder=None, matcher=match_recording, clock=time.time, feeds=None, me=None):
+        folder, feeds = folder or REC_DIR, feeds or FEED_DIR
         self.cfg, self.pid = dict(cfg), re.sub(r"[^0-9A-Za-z_-]", "", str(cfg.get("id") or "p1"))[:12] or "p1"
         self.key = _rec_key(cfg)
         self.folder, self.matcher, self.clock = os.path.join(folder, self.pid), matcher, clock
@@ -5622,6 +5640,7 @@ class PlaybackPage(orca.pages.PagesPluginCapabilityBase):
     def on_load(self):
         global _PAGE
         _PAGE = self
+        use_storage()                     # (again, in case OrcaSlicer could not say when the plugin loaded)
         self.bg_begin()
 
     def on_unload(self):
@@ -7117,6 +7136,8 @@ def diag_snapshot():
         except Exception as exc:
             out.append(f"unavailable ({type(exc).__name__}: {str(exc)[:140]})")
     section("Saved slices (the G-code Live can pick from)")
+    out.append("kept in: " + ("OrcaSlicer's storage folder for the plugin (an update leaves it alone)" if _STORAGE["root"] else _STORAGE["how"])
+               + (f"; moved there from beside the plugin: {', '.join(_STORAGE['moved'][:8])}" if _STORAGE["moved"] else ""))
     out.extend(capture_facts())
     section("Permissions OrcaSlicer recorded for this plugin, and refusals it logged")
     out.extend(permission_facts())
@@ -7283,6 +7304,70 @@ def old_tab_settings():
                         and isinstance(entry.get("cap_config"), dict)):
                     return name, {k: v for k, v in entry["cap_config"].items() if k != CARRIED_KEY}
     return None, None
+
+
+def set_data_dir(root):
+    """Puts everything the plugin keeps between runs in root (see DATA_DIR)."""
+    global DATA_DIR, CAPTURE_DIR, CAPTURE_FILE, CAPTURE_META, EXPORT_DIR, REC_DIR, REC_LOG, REC_KEPT_DIR, FEED_DIR
+    DATA_DIR = root
+    CAPTURE_DIR = os.path.join(root, ".captures")
+    CAPTURE_FILE, CAPTURE_META = os.path.join(CAPTURE_DIR, "latest.gcode"), os.path.join(CAPTURE_DIR, "latest.json")
+    EXPORT_DIR = os.path.join(root, "exports")
+    REC_DIR = os.path.join(root, ".recordings")
+    REC_LOG = os.path.join(REC_DIR, "log.json")
+    REC_KEPT_DIR = os.path.join(root, ".recordings_kept")
+    FEED_DIR = os.path.join(root, ".feeds")
+
+
+def move_data(src, dst, names=DATA_NAMES):
+    """What an earlier version kept beside the plugin goes to the storage folder: each folder moved whole when the storage folder has none
+    yet, otherwise each file or folder in it that the storage folder lacks (the same name there is the newer: it is kept). The same disk, so
+    a rename, however large the G-code. Returns what was moved, as names."""
+    moved = []
+    for name in names:
+        a, b = os.path.join(src, name), os.path.join(dst, name)
+        if not os.path.isdir(a):
+            continue
+        try:
+            if not os.path.exists(b):
+                os.replace(a, b); moved.append(name); continue
+            for child in os.listdir(a):
+                if not os.path.exists(os.path.join(b, child)):
+                    os.replace(os.path.join(a, child), os.path.join(b, child)); moved.append(name + "/" + child)
+            shutil.rmtree(a, ignore_errors=True)         # (what is left had a newer copy in the storage folder)
+        except OSError:
+            pass                                        # (another window moved it just now, or a file is in use: it stays, and is tried next time)
+    return moved
+
+
+_STORAGE = {"root": "", "how": "not asked yet", "moved": []}
+
+
+def use_storage():
+    """Asks OrcaSlicer for the plugin's storage folder (from a plugin callback: it knows then which plugin asks) and keeps the plugin's files
+    there from now on. Outside OrcaSlicer, in an OrcaSlicer without the call, or a cloud copy before the user is signed in, they stay beside
+    the plugin as before. Safe to call again: once it has the folder it does nothing."""
+    if _STORAGE["root"]:
+        return _STORAGE["root"]
+    try:
+        host = getattr(orca, "host", None)
+        plugin = getattr(host, "plugin", None) if host is not None else None
+        ask = getattr(plugin, "storage", None) if plugin is not None else None
+        if not callable(ask):
+            _STORAGE["how"] = "this OrcaSlicer has no storage folder for plugins: kept beside the plugin"
+            return ""
+        root = os.path.abspath(str(ask()))
+        if not root or os.path.normcase(root) == os.path.normcase(PLUGIN_DIR):
+            _STORAGE["how"] = "OrcaSlicer's storage folder is the plugin's own"
+            return ""
+        os.makedirs(root, exist_ok=True)
+        _STORAGE["moved"] = move_data(PLUGIN_DIR, root)
+        set_data_dir(root)
+        _STORAGE["root"], _STORAGE["how"] = root, "OrcaSlicer's storage folder for the plugin"
+        return root
+    except Exception as exc:            # (a cloud copy before the user is signed in; anything else: as before)
+        _STORAGE["how"] = f"kept beside the plugin: {type(exc).__name__}: {str(exc)[:120]}"
+        return ""
 
 
 def _data_dir():
@@ -7541,6 +7626,7 @@ class PlaybackDiagnostics(orca.script.ScriptPluginCapabilityBase):
 @orca.plugin
 class PlaybackPlugin(orca.base):
     def register_capabilities(self):
+        use_storage()                     # first: the G-code, recordings and kept prints of earlier runs are there
         declare_read_grants()
         orca.register_capability(PlaybackPage)
         orca.register_capability(PlaybackCapture)

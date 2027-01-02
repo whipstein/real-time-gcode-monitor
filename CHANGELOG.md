@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Updating the plugin from Orca Cloud no longer loses the print it was following: the G-code sent to each printer, the recordings, the kept prints and exports are kept in OrcaSlicer's storage folder for the plugin, which an update leaves alone (an update deletes the plugin's own folder, where they were). The first run moves what is already beside the plugin there. The update to this version still deletes what the version before it kept beside itself; from this version on, updates keep it.
 
 ## v2.1.1 (2027-01-02)
 - The printer card's *Learned* and *Replay at* have what was learned from the first report, instead of ×1 until the print had crossed a layer or two: *Learned* is the learned timing's pace for the printing times this print's own, and this print's starts where the printer's earlier prints settled (kept for each printer, speed mode and timing, from prints followed for ten minutes or more). *Replay at* and the Live badge are multiples of the G-code's own times, also with a speed mode that has learned timing of its own (they said about ×1 there). *Error* is measured at each layer or percent change and still starts empty.
